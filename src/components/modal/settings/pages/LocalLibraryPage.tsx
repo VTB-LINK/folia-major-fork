@@ -6,6 +6,7 @@ import FolderWatchGroup from './localLibrary/FolderWatchGroup';
 import IgnoreRulesGroup from './localLibrary/IgnoreRulesGroup';
 import OnlineFillGroup from './localLibrary/OnlineFillGroup';
 import { LYRICS, O } from './localLibrary/options';
+import { useSettingsPage } from './settingsPageContext';
 
 // src/components/modal/settings/pages/LocalLibraryPage.tsx
 // The 本地曲库 page: what an online match may fill in on a local song and the background fill, whether a local
@@ -39,13 +40,17 @@ const LyricsGroup: React.FC = () => {
     );
 };
 
-const LocalLibraryPage: React.FC = () => (
-    <>
-        <OnlineFillGroup />
-        <LyricsGroup />
-        <FolderWatchGroup />
-        <IgnoreRulesGroup />
-    </>
-);
+const LocalLibraryPage: React.FC = () => {
+    const { isElectron } = useSettingsPage();
+
+    return (
+        <>
+            {isElectron && <OnlineFillGroup />}
+            <LyricsGroup />
+            <FolderWatchGroup />
+            <IgnoreRulesGroup />
+        </>
+    );
+};
 
 export default LocalLibraryPage;

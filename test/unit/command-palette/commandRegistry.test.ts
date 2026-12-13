@@ -837,6 +837,41 @@ describe('command palette registry', () => {
         },
     );
 
+    // 本 fork：web 版无 /api/lyric-proxy 中继，匿名歌词保底与本地曲库在线补全命令仅桌面端可用，纯本地曲库命令保留。
+    it('offers lyric-fallback and local-library online-fill commands only in the desktop app', () => {
+        const desktopOnlyIds = [
+            'lyric-fallback-toggle',
+            'local-library-auto-match-lyrics-toggle',
+            'local-library-auto-match-title-toggle',
+            'local-library-auto-match-artists-toggle',
+            'local-library-auto-match-album-toggle',
+            'local-library-auto-match-cover-toggle',
+            'local-library-fill-missing',
+            'local-library-restore-all',
+        ];
+        const context = createContext();
+
+        try {
+            vi.stubGlobal('window', {});
+            const webAvailableIds = getAvailableCommandPaletteCommands(context).map(command => command.id);
+            desktopOnlyIds.forEach(id => expect(webAvailableIds).not.toContain(id));
+            expect(webAvailableIds).toContain('settings-local-library');
+            expect(webAvailableIds).toContain('settings-local-library-ignore');
+
+            const webFallbackSearchIds = getCommandPaletteMatches('匿名保底', context).map(match => match.command.id);
+            expect(webFallbackSearchIds).not.toContain('lyric-fallback-toggle');
+            const webOnlineFillSearchIds = getCommandPaletteMatches('在线补全', context).map(match => match.command.id);
+            desktopOnlyIds.forEach(id => expect(webOnlineFillSearchIds).not.toContain(id));
+
+            vi.stubGlobal('window', { electron: {} });
+            const desktopAvailableIds = getAvailableCommandPaletteCommands(context).map(command => command.id);
+            desktopOnlyIds.forEach(id => expect(desktopAvailableIds).toContain(id));
+            expect(desktopAvailableIds).toContain('settings-local-library');
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it('limits suggestions to ten commands', () => {
         expect(getCommandPaletteMatches('')).toHaveLength(10);
     });

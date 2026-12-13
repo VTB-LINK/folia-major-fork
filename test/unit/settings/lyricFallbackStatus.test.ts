@@ -59,11 +59,12 @@ describe('the 匿名保底 line of a platform', () => {
 });
 
 describe('the lyric-fallback-toggle command', () => {
-    it('is registered as a settings command with Chinese and English words, no execute key, and flips the switch', async () => {
+    it('is registered as a settings command with Chinese and English words, no execute key, desktop-only platform, and flips the switch', async () => {
         const { settingsCommands } = await import('@/components/command-palette/commands/settingsCommands');
         const command = settingsCommands.find(item => item.id === 'lyric-fallback-toggle');
         expect(command).toBeDefined();
         expect(command?.group).toBe('settings');
+        expect(command?.platform).toEqual(['electron']);
         expect(command?.executeShortcut).toBeUndefined();
         expect(command?.keywords.some(word => /[一-鿿]/.test(word))).toBe(true);
         expect(command?.keywords.some(word => /^[a-z ]+$/i.test(word))).toBe(true);
@@ -75,14 +76,14 @@ describe('the lyric-fallback-toggle command', () => {
 });
 
 describe('where the master switch is in the settings', () => {
-    it('is in the 匿名保底 group of 音源 on the desktop, and in the 歌词 page\'s source group on the web', async () => {
+    it('is in the 匿名保底 group of 音源 on the desktop, and hidden from the 歌词 page on both web and desktop in this fork', async () => {
         const { OPTIONS: SOURCES } = await import('@/components/modal/settings/pages/SourcesPage');
         const { OPTIONS: LYRICS } = await import('@/components/modal/settings/pages/LyricsPage');
         const desktop = SOURCES.find(option => option.id === 'lyricFallbackEnabled');
         const web = LYRICS.find(option => option.id === 'lyricFallbackEnabledWeb');
         expect(desktop?.group.electronOnly).toBe(true);
         expect(web?.labelKey).toBe('sourcesSettings.fallbackToggle');
-        expect(web?.available?.()).toBe(true);
+        expect(web?.available?.()).toBe(false);
         const host = window as unknown as { electron?: unknown };
         host.electron = {};
         try {
@@ -90,5 +91,51 @@ describe('where the master switch is in the settings', () => {
         } finally {
             delete host.electron;
         }
+    });
+
+    it('hides lyricFallbackEnabledWeb and localLibraryOnlineFill from settings search on the web while keeping them gated to desktop', async () => {
+        const { OPTIONS: LYRICS } = await import('@/components/modal/settings/pages/LyricsPage');
+        const { OPTIONS: LOCAL_LIBRARY } = await import('@/components/modal/settings/pages/LocalLibraryPage');
+        const { buildSettingsNavGroups } = await import('@/components/modal/settings/navigation/settingsNavModel');
+        const { buildSettingsSearchEntries } = await import('@/components/modal/settings/navigation/settingsNavSearch');
+
+        const onlineFillOptionIds = [
+            'localLibraryAutoMatchLyrics',
+            'localLibraryAutoMatchTitle',
+            'localLibraryAutoMatchArtists',
+            'localLibraryAutoMatchAlbum',
+            'localLibraryAutoMatchCover',
+            'localLibraryFillMissing',
+            'localLibraryRestoreAll',
+        ];
+        const onlineFillOptions = LOCAL_LIBRARY.filter(option => onlineFillOptionIds.includes(option.id));
+        expect(onlineFillOptions).toHaveLength(onlineFillOptionIds.length);
+        onlineFillOptions.forEach((opt) => {
+            expect(opt.group.id).toBe('localLibraryOnlineFill');
+            expect(opt.group.electronOnly).toBe(true);
+        });
+
+        const translate = (key: string) => key;
+        const targetsFor = (isElectron: boolean) => buildSettingsSearchEntries(
+            buildSettingsNavGroups(translate, { isElectron }),
+            { lyrics: LYRICS, localLibrary: LOCAL_LIBRARY },
+            translate,
+            { isElectron },
+        ).map(entry => entry.targetId);
+
+        const webTargets = targetsFor(false);
+        expect(webTargets).not.toContain('lyricFallbackEnabledWeb');
+        expect(webTargets).not.toContain('localLibraryOnlineFill');
+        onlineFillOptionIds.forEach(id => expect(webTargets).not.toContain(id));
+        expect(webTargets).toEqual(expect.arrayContaining([
+            'localLibraryLyrics',
+            'localLyricsPriority',
+            'localLibraryIgnoreRules',
+        ]));
+
+        const desktopTargets = targetsFor(true);
+        expect(desktopTargets).not.toContain('lyricFallbackEnabledWeb');
+        expect(desktopTargets).toContain('localLibraryOnlineFill');
+        onlineFillOptionIds.forEach(id => expect(desktopTargets).toContain(id));
     });
 });

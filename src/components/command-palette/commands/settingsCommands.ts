@@ -191,6 +191,7 @@ export const settingsCommands: CommandPaletteCommand[] = [
         context => context.settings.toggleKeepProviderWordTiming(),
     ),
     // 匿名保底的总开关：桌面版是设置 → 音源页「匿名保底」一组的那个开关，网页版（没有音源页）在设置 → 歌词的来源一组。
+    // 本 fork 网页版无 /api/lyric-proxy 中继，仅桌面端提供此命令。
     createToggleCommand(
         'lyric-fallback-toggle',
         'settings',
@@ -198,6 +199,7 @@ export const settingsCommands: CommandPaletteCommand[] = [
         'Turn on or off fetching lyrics, song details and choruses anonymously for a platform whose source is not there',
         ['anonymous fallback', 'lyric fallback', 'fallback lyrics', '匿名保底', '歌词保底', '匿名歌词'],
         context => context.settings.toggleLyricFallback(),
+        { platform: ['electron'] },
     ),
     createSettingsAnchorCommand('settings-local-lyric-format-order', 'Local lyric file format priority', 'Choose which format wins when a track has several lyric files', ['lyric format priority', 'lyric file order', 'lrc ttml priority', '本地歌词文件格式优先级', '歌词格式', '格式优先级', 'geciwenjiangeshi', 'gcgsyxj'], 'localLyricFormatOrder'),
     createSettingsCommand('settings-integration', 'Integration settings', 'Open Stage, Now Playing, and Navidrome settings', ['integration', 'stage', 'now playing', 'navidrome settings', '集成', '连接'], 'options', 'integration'),

@@ -26,6 +26,8 @@ const autoMatchToggle = (
     description,
     [...keywords, 'local library', 'online fill', '本地曲库', '在线补全'],
     context => context.settings.toggleLocalLibraryAutoMatch(key),
+    // This fork's web deployment does not host /api/lyric-proxy, so online fill commands are desktop-only.
+    { platform: ['electron'] },
 );
 
 export const localLibraryCommands: CommandPaletteCommand[] = [
@@ -98,6 +100,7 @@ export const localLibraryCommands: CommandPaletteCommand[] = [
     ),
     defineCommand({
         id: 'local-library-fill-missing',
+        platform: ['electron'],
         group: 'settings',
         title: 'Match all missing local metadata',
         description: 'Queue every local song that lacks a title, artist, album or cover whose switch is on',
@@ -119,6 +122,7 @@ export const localLibraryCommands: CommandPaletteCommand[] = [
     }),
     defineCommand({
         id: 'local-library-restore-all',
+        platform: ['electron'],
         group: 'settings',
         title: 'Restore all local songs to file metadata',
         description: 'Open the confirmation to put back what automatic matching changed in titles, artists, albums and covers',

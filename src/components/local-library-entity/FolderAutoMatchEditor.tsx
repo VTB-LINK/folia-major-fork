@@ -45,6 +45,7 @@ const formatMatchCandidate = (candidate: OnlineMetadataCandidate) => [
 
 export const FolderAutoMatchEditor = ({ songs, assignments, isDaylight, onManualMatch, onChanged, onOpenLocalLibrarySettings }: FolderAutoMatchEditorProps) => {
     const { t } = useTranslation();
+    const isDesktopApp = typeof window !== 'undefined' && Boolean(window.electron);
     const assignmentBySongId = useMemo(() => new Map(assignments.map(item => [item.songId, item])), [assignments]);
     // Picked at first: the songs a search could fill something in for, with the switches as they are now.
     const [selectedSongIds, setSelectedSongIds] = useState(() => new Set(songs
@@ -157,9 +158,11 @@ export const FolderAutoMatchEditor = ({ songs, assignments, isDaylight, onManual
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-500">
                     <Info size={14} className="shrink-0" />
                     <span className="min-w-0 flex-1">{blockedReason}</span>
-                    <button type="button" onClick={onOpenLocalLibrarySettings} className="font-bold underline underline-offset-2">
-                        {t('localLibrarySettings.folderMatch.openSettings')}
-                    </button>
+                    {isDesktopApp && (
+                        <button type="button" onClick={onOpenLocalLibrarySettings} className="font-bold underline underline-offset-2">
+                            {t('localLibrarySettings.folderMatch.openSettings')}
+                        </button>
+                    )}
                 </div>
             )}
             {running && (

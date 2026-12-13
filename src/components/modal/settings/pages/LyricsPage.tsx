@@ -14,7 +14,6 @@ import { getLyricProviderPreferenceLabel } from '../../../../utils/lyrics/lyricS
 import { DEFAULT_PREFERRED_LYRIC_SOURCE, buildLyricSourceOrder } from '../../../../utils/lyrics/sourcePriority';
 import { Button, FoldedGroup, Group, OrderList, Reveal, Row, Select, Toggle, Value, option, type SettingsGroupDef, type SettingsOptionDef } from '../kit';
 import { AnonymousSourceTag } from '../../../shared/AnonymousSourceTag';
-import { LyricFallbackToggleRow } from './sources/LyricFallbackToggleRow';
 import { useSettingsPage } from './settingsPageContext';
 
 // src/components/modal/settings/pages/LyricsPage.tsx
@@ -33,7 +32,8 @@ const O = {
     matchPriority: option(SOURCE, 'lyricMatchPriority', 'settings.lyricMatchPriority'),
     keepProviderWordTiming: option(SOURCE, 'keepProviderWordTiming', 'options.keepProviderWordTiming'),
     // The fallback's master switch is in Settings → Sources on the desktop; the web has no such page, so it is here.
-    lyricFallback: option(SOURCE, 'lyricFallbackEnabledWeb', 'sourcesSettings.fallbackToggle', { available: () => !isDesktopApp() }),
+    // Disabled in this fork's web build because /api/lyric-proxy is not hosted.
+    lyricFallback: option(SOURCE, 'lyricFallbackEnabledWeb', 'sourcesSettings.fallbackToggle', { available: () => false }),
     globalOffset: option(ADJUST, 'globalLyricTimelineOffset', 'options.globalLyricTimelineOffset'),
     filter: option(ADJUST, 'lyricFilterRegex', 'options.lyricFilterRegex'),
     autoAiSegmentation: option(WORDS, 'autoAiLyricSegmentation', 'options.autoAiLyricSegmentation'),
@@ -52,8 +52,6 @@ const CROSS_SOURCE_SKIP_REASON_KEYS: Readonly<Record<CrossSourceSkipReason, stri
 };
 
 export const OPTIONS: SettingsOptionDef[] = Object.values(O);
-
-const isDesktopApp = (): boolean => typeof window !== 'undefined' && Boolean(window.electron);
 
 const LyricsPage: React.FC = () => {
     const { t } = useTranslation();
@@ -155,7 +153,6 @@ const LyricsPage: React.FC = () => {
                 <Row option={O.keepProviderWordTiming} note={t('options.keepProviderWordTimingDesc')}>
                     <Toggle checked={lyric.keepProviderWordTiming} onChange={lyric.setKeepProviderWordTiming} />
                 </Row>
-                {!isDesktopApp() && <LyricFallbackToggleRow option={O.lyricFallback} />}
             </Group>
 
             <Group def={ADJUST}>

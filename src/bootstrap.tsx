@@ -129,10 +129,12 @@ if (!isModsBridgeAvailable()) registerWebSources();
 const externalWebSourcesUp = isModsBridgeAvailable()
     ? Promise.resolve()
     : startExternalWebSources(FOLIUM_SHARED_LIMITS.source.start.firstScreenMs);
+// This fork's web deployment does not host /api/lyric-proxy, so lyric-fallback is enabled on the desktop app only.
+const isDesktopApp = typeof window !== 'undefined' && Boolean(window.electron);
 // The anonymous lyric fallback's policy (services/lyricFallback/policy.ts): main window only, the one with source states.
-if (isMainApp) installLyricFallbackPolicy();
+if (isMainApp && isDesktopApp) installLyricFallbackPolicy();
 // Then the platforms it may stand in for that this build carries (services/lyricFallback/register.ts), asked only through it.
-if (isMainApp) registerLyricFallbackPlatforms();
+if (isMainApp && isDesktopApp) registerLyricFallbackPlatforms();
 // One search command per registered online source (no default platform), put in again when the sources change.
 if (isMainApp) installProviderSearchCommands();
 // One command per state each source can be switched to (Settings → Sources), following the main process's states.

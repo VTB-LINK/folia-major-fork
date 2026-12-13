@@ -5,7 +5,8 @@ import { option, type SettingsGroupDef } from '../../kit';
 // The groups and options of the 本地曲库 page, declared apart from the page so the files that draw its groups name
 // the same ones. The group ids are places other code opens the settings on (settingsAnchorModel.ts).
 
-export const FILL: SettingsGroupDef = { id: 'localLibraryOnlineFill', titleKey: 'options.localLibraryOnlineFill' };
+// This fork's web deployment does not host /api/lyric-proxy, so online fill is desktop-only.
+export const FILL: SettingsGroupDef = { id: 'localLibraryOnlineFill', titleKey: 'options.localLibraryOnlineFill', electronOnly: true };
 export const LYRICS: SettingsGroupDef = { id: 'localLibraryLyrics', titleKey: 'options.localLibraryLyrics' };
 // Drawn only where the browser can watch a folder (FolderWatchGroup).
 export const WATCH: SettingsGroupDef = { id: 'localLibraryWatch', titleKey: 'options.localLibraryWatch', available: isLocalLibraryAutoScanSupported };
