@@ -289,6 +289,7 @@ export const useTypographySettingsStore = create<TypographySettingsState>((set, 
         setStatusMessage({
             type: 'info',
             text: i18n.t('notifications.' + (enable ? 'subtitleHidden' : 'subtitleShown')),
+            channel: 'setting:hide_player_translation_subtitle',
         });
     },
     handleToggleShowSubtitleTranslation: (enable) => {
@@ -301,6 +302,7 @@ export const useTypographySettingsStore = create<TypographySettingsState>((set, 
         setStatusMessage({
             type: 'info',
             text: i18n.t('notifications.' + (enable ? 'translationShown' : 'translationHidden')),
+            channel: `setting:${SUBTITLE_CONTENT_MODE_STORAGE_KEY}`,
         });
     },
     handleSetSubtitleContentMode: (subtitleContentMode) => {
@@ -313,6 +315,7 @@ export const useTypographySettingsStore = create<TypographySettingsState>((set, 
         setStatusMessage({
             type: 'info',
             text: i18n.t(`notifications.subtitleMode.${subtitleContentMode}`),
+            channel: `setting:${SUBTITLE_CONTENT_MODE_STORAGE_KEY}`,
         });
     },
     handleSetSubtitleOverlayLayout: (layout) => {
@@ -408,6 +411,7 @@ export const useTypographySettingsStore = create<TypographySettingsState>((set, 
             setStatusMessage({
                 type: 'success',
                 text: i18n.t('notifications.fontEnabled', { fontName: meta.label || meta.family }),
+                channel: 'setting:lyrics_custom_font',
             });
 
             return { ok: true };
@@ -415,7 +419,7 @@ export const useTypographySettingsStore = create<TypographySettingsState>((set, 
             const message = error instanceof Error && error.message
                 ? error.message
                 : i18n.t('notifications.fontUploadFailed');
-            setStatusMessage({ type: 'error', text: message });
+            setStatusMessage({ type: 'error', text: message, channel: 'setting:lyrics_custom_font' });
 
             return { ok: false, error: message };
         }
