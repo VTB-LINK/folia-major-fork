@@ -497,6 +497,65 @@ describe('createGuardedFetch', () => {
         expect(httpsRequest).toHaveBeenCalledTimes(1);
     });
 
+    it('无 Location 且携带超限 Content-Length 的 304 响应（无正文）不被误拒', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const httpsRequest = vi.fn((_options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(304, {
+                    'content-length': '1024',
+                    etag: '"cached"',
+                });
+                onResponse(res as unknown as http.IncomingMessage);
+                res.complete = true;
+                res.emit('end');
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            maxResponseBytes: 256,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const response = await guardedFetch('https://api.example.com/v1');
+        expect(response.status).toBe(304);
+        expect(response.body).toBeNull();
+        expect(response.headers.get('content-length')).toBe('1024');
+    });
+
+    it('HEAD 响应携带超限 Content-Length（无正文）不被误拒', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const httpsRequest = vi.fn((_options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(200, { 'content-length': '1024' });
+                onResponse(res as unknown as http.IncomingMessage);
+                res.complete = true;
+                res.emit('end');
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            maxResponseBytes: 256,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const response = await guardedFetch('https://api.example.com/v1', { method: 'HEAD' });
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-length')).toBe('1024');
+        expect(await response.text()).toBe('');
+    });
+
     it('超过 maxResponseBytes 时立即销毁响应流并报错', async () => {
         const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
         let observedRes: FakeIncomingMessage | undefined;
@@ -759,7 +818,7 @@ describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () =
                 return;
             }
             if (req.url === '/not-modified') {
-                res.writeHead(304, { etag: '"v1"' });
+                res.writeHead(304, { etag: '"v1"', 'content-length': '1024' });
                 res.end();
                 return;
             }
@@ -914,6 +973,7 @@ describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () =
         expect(notModified.status).toBe(304);
         expect(notModified.body).toBeNull();
         expect(notModified.headers.get('etag')).toBe('"v1"');
+        expect(notModified.headers.get('content-length')).toBe('1024');
 
         await expect(guardedFetch('http://api.example.test/not-modified-redirect')).rejects.toMatchObject({
             name: 'OutboundBlockedError',

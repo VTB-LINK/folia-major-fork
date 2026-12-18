@@ -696,14 +696,17 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
                         return;
                     }
 
-                    const contentLengthHeader = res.headers['content-length'];
-                    if (typeof contentLengthHeader === 'string') {
-                        const declaredLength = Number(contentLengthHeader);
-                        if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) {
-                            settleReject(new Error(RESPONSE_TOO_LARGE_ERROR));
-                            res.destroy();
-                            activeReq?.destroy();
-                            return;
+                    // RFC 9110 允许 304 与 HEAD 响应在无正文时携带表示原 200 大小的 Content-Length；仅对有正文响应做头部预拒，流式上限仍兜底。
+                    if (!isNullBodyStatus(status) && method !== 'HEAD') {
+                        const contentLengthHeader = res.headers['content-length'];
+                        if (typeof contentLengthHeader === 'string') {
+                            const declaredLength = Number(contentLengthHeader);
+                            if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) {
+                                settleReject(new Error(RESPONSE_TOO_LARGE_ERROR));
+                                res.destroy();
+                                activeReq?.destroy();
+                                return;
+                            }
                         }
                     }
 
