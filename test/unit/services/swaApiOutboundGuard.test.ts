@@ -1,0 +1,733 @@
+import { EventEmitter } from 'node:events';
+import http from 'node:http';
+import type https from 'node:https';
+import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import {
+    OutboundBlockedError,
+    createGuardedFetch,
+    isPublicUnicastIp,
+    validateOpenAiEndpointUrl,
+    type LookupAllFn,
+    type LookupEntry,
+} from '../../../swa-api/src/outboundGuard';
+// 单元测试：验证 swa-api 出站地址校验、URL 预检与防重绑定 HTTP(S) 传输层。
+
+const EXPECTED_BLOCKED_URL_ERROR = 'apiUrl must be a public http(s) endpoint (private/internal hosts blocked)';
+
+class FakeIncomingMessage extends EventEmitter {
+    statusCode: number;
+    statusMessage: string;
+    headers: http.IncomingHttpHeaders;
+    complete = false;
+    destroyed = false;
+
+    constructor(statusCode: number, headers: http.IncomingHttpHeaders = {}, statusMessage = '') {
+        super();
+        this.statusCode = statusCode;
+        this.headers = headers;
+        this.statusMessage = statusMessage;
+    }
+
+    destroy(): this {
+        this.destroyed = true;
+        return this;
+    }
+}
+
+class FakeClientRequest extends EventEmitter {
+    destroyed = false;
+    writtenChunks: Buffer[] = [];
+    ended = false;
+
+    write(chunk: string | Buffer | Uint8Array): boolean {
+        this.writtenChunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+        return true;
+    }
+
+    end(chunk?: string | Buffer | Uint8Array): this {
+        if (chunk !== undefined) {
+            this.write(chunk);
+        }
+        this.ended = true;
+        return this;
+    }
+
+    destroy(): this {
+        this.destroyed = true;
+        return this;
+    }
+}
+
+describe('isPublicUnicastIp', () => {
+    it.each([
+        '8.8.8.8',
+        '1.1.1.1',
+        '172.15.255.255',
+        '172.32.0.1',
+        '100.63.255.255',
+        '100.128.0.1',
+        '2606:4700:4700::1111',
+        '2400:3200::1',
+        '2002:0808:0808::1',
+    ])('放行公网单播地址 %s', (ip) => {
+        expect(isPublicUnicastIp(ip)).toBe(true);
+    });
+
+    it.each([
+        '0.0.0.0',
+        '10.0.0.1',
+        '100.64.0.1',
+        '100.127.255.254',
+        '127.0.0.1',
+        '127.255.255.254',
+        '169.254.169.254',
+        '172.16.0.1',
+        '172.31.255.255',
+        '192.0.0.1',
+        '192.0.2.1',
+        '192.88.99.1',
+        '192.168.1.1',
+        '198.18.0.1',
+        '198.51.100.1',
+        '203.0.113.1',
+        '224.0.0.1',
+        '240.0.0.1',
+        '255.255.255.255',
+    ])('拒绝非公网 IPv4 地址 %s', (ip) => {
+        expect(isPublicUnicastIp(ip)).toBe(false);
+    });
+
+    it.each([
+        '::',
+        '::1',
+        '::ffff:127.0.0.1',
+        '::ffff:10.0.0.1',
+        '::ffff:169.254.169.254',
+        '::ffff:8.8.8.8',
+        '::127.0.0.1',
+        '64:ff9b::127.0.0.1',
+        '64:ff9b:1::1',
+        '100::1',
+        '2001::1',
+        '2001:1::1',
+        '2001:1::2',
+        '2001:2::1',
+        '2001:3::1',
+        '2001:4:112::1',
+        '2001:10::1',
+        '2001:20::1',
+        '2001:db8::1',
+        '2002:7f00:0001::1',
+        '2002:a9fe:a9fe::1',
+        '3fff::1',
+        'fc00::1',
+        'fd12:3456::1',
+        'fe80::1',
+        'fe80::1%eth0',
+        'fec0::1',
+        'ff02::1',
+    ])('拒绝非公网或映射/过渡 IPv6 地址 %s', (ip) => {
+        expect(isPublicUnicastIp(ip)).toBe(false);
+    });
+
+    it.each([
+        '',
+        'not-an-ip',
+        '0x7f000001',
+        '2130706433',
+        '0177.0.0.1',
+        ' 8.8.8.8 ',
+        '[2606:4700:4700::1111]',
+        '256.0.0.1',
+    ])('拒绝非规范 IP 字符串 %j', (raw) => {
+        expect(isPublicUnicastIp(raw)).toBe(false);
+    });
+});
+
+describe('validateOpenAiEndpointUrl', () => {
+    it.each([
+        undefined,
+        '',
+        '   ',
+        '\t\n',
+    ])('空值或纯空白返回 url 为 null (%j)', (raw) => {
+        expect(validateOpenAiEndpointUrl(raw)).toEqual({ ok: true, url: null });
+    });
+
+    it.each([
+        'https://api.openai.com/v1/chat/completions',
+        'http://api.example.com:8080/v1',
+        'https://8.8.8.8/v1',
+        'https://[2606:4700:4700::1111]/v1',
+    ])('放行合法公网端点 %s', (raw) => {
+        const result = validateOpenAiEndpointUrl(raw);
+        expect(result.ok).toBe(true);
+        if (result.ok) {
+            expect(result.url).toBeInstanceOf(URL);
+            expect(result.url?.href).toBe(new URL(raw).href);
+        }
+    });
+
+    it.each([
+        'ftp://example.com/v1',
+        'file:///etc/passwd',
+        'https://user:pass@example.com/v1',
+        'https://user@example.com/v1',
+        'https://:pass@example.com/v1',
+        'http://localhost/',
+        'http://localhost./',
+        'http://sub.localhost/v1',
+        'http://sub.localhost./v1',
+        'http://host.local/v1',
+        'http://metadata.google.internal/computeMetadata/v1/',
+        'http://router.home.arpa/',
+        'http://intranet/v1',
+        'http://0x7f000001/',
+        'http://2130706433/',
+        'http://0177.0.0.1/',
+        'http://0177.0.0.1./',
+        'http://127.0.0.1/',
+        'http://100.64.0.1/',
+        'http://169.254.169.254/latest/meta-data/',
+        'http://255.255.255.255/',
+        'http://[::]/',
+        'http://[::1]/',
+        'http://[::ffff:127.0.0.1]/',
+        'http://[::ffff:169.254.169.254]/',
+        'http://[::ffff:8.8.8.8]/',
+        'http://[64:ff9b::127.0.0.1]/',
+        'http://[2002:7f00:1::]/',
+        'http://[2001::1]/',
+        'http://[2001:db8::1]/',
+        'http://[fc00::1]/',
+        'http://[fd12::1]/',
+        'http://[fe80::1]/',
+        'http://[fe80::1%25eth0]/',
+        'https://example.com:0/v1',
+        'not-a-valid-url',
+    ])('拒绝非法或非公网目标 %s 并返回统一消息', (raw) => {
+        expect(validateOpenAiEndpointUrl(raw)).toEqual({
+            ok: false,
+            error: EXPECTED_BLOCKED_URL_ERROR,
+        });
+    });
+});
+
+describe('createGuardedFetch', () => {
+    it.each<[string, LookupEntry[]]>([
+        ['空 DNS 记录', []],
+        ['私网 IPv4 记录', [{ address: '127.0.0.1', family: 4 }]],
+        ['非公网 IPv6 记录', [{ address: 'fc00::1', family: 6 }]],
+        ['公网与私网混合记录', [
+            { address: '93.184.216.34', family: 4 },
+            { address: '169.254.169.254', family: 4 },
+        ]],
+    ])('在发包前拦截 %s', async (_label, records) => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => records);
+        const httpRequest = vi.fn();
+        const httpsRequest = vi.fn();
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: httpRequest as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        await expect(guardedFetch('https://api.example.com/v1')).rejects.toMatchObject({
+            name: 'OutboundBlockedError',
+            kind: 'target_blocked',
+            message: EXPECTED_BLOCKED_URL_ERROR,
+        });
+        expect(lookupAll).toHaveBeenCalledTimes(1);
+        expect(httpRequest).not.toHaveBeenCalled();
+        expect(httpsRequest).not.toHaveBeenCalled();
+    });
+
+    it('锁定首次 DNS 结果防止重绑定、过滤伪造 Host 并设置 HTTPS SNI', async () => {
+        let lookupCalls = 0;
+        const lookupAll = vi.fn<LookupAllFn>(async () => {
+            lookupCalls += 1;
+            if (lookupCalls === 1) {
+                return [
+                    { address: '93.184.216.34', family: 4 },
+                    { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+                ];
+            }
+            return [{ address: '127.0.0.1', family: 4 }];
+        });
+
+        let capturedOptions: https.RequestOptions | undefined;
+        let capturedRequest: FakeClientRequest | undefined;
+        const httpsRequest = vi.fn((options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            capturedOptions = options;
+            const req = new FakeClientRequest();
+            capturedRequest = req;
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(200, { 'content-type': 'application/json' }, 'OK');
+                onResponse(res as unknown as http.IncomingMessage);
+                res.emit('data', Buffer.from('{"ok":true}'));
+                res.complete = true;
+                res.emit('end');
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const response = await guardedFetch(new URL('https://api.example.com:8443/v1/chat?x=1'), {
+            method: 'POST',
+            headers: {
+                host: '169.254.169.254',
+                Host: 'evil.internal',
+                'X-Trace': 'ok',
+            },
+            body: '{"hello":"world"}',
+        });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({ ok: true });
+        expect(lookupAll).toHaveBeenCalledTimes(1);
+        expect(lookupAll).toHaveBeenCalledWith('api.example.com');
+        expect(capturedOptions).toBeDefined();
+        expect(capturedOptions?.servername).toBe('api.example.com');
+
+        const headers = capturedOptions?.headers as Record<string, string>;
+        const hostKeys = Object.keys(headers).filter((key) => key.toLowerCase() === 'host');
+        expect(hostKeys).toEqual(['Host']);
+        expect(headers.Host).toBe('api.example.com:8443');
+        expect(headers['X-Trace']).toBe('ok');
+        expect(Buffer.concat(capturedRequest?.writtenChunks ?? []).toString('utf8')).toBe('{"hello":"world"}');
+
+        const customLookup = capturedOptions?.lookup as unknown as (
+            hostname: string,
+            optionsOrCb: unknown,
+            cb?: unknown,
+        ) => void;
+        expect(typeof customLookup).toBe('function');
+
+        const allResult = await new Promise<LookupEntry[]>((resolve, reject) => {
+            customLookup('api.example.com', { all: true }, (err: Error | null, addresses: LookupEntry[]) => {
+                if (err) reject(err);
+                else resolve(addresses);
+            });
+        });
+        expect(allResult).toEqual([
+            { address: '93.184.216.34', family: 4 },
+            { address: '2606:2800:220:1:248:1893:25c8:1946', family: 6 },
+        ]);
+
+        const singleWithOptions = await new Promise<{ address: string; family: number }>((resolve, reject) => {
+            customLookup('api.example.com', { all: false }, (err: Error | null, address: string, family: number) => {
+                if (err) reject(err);
+                else resolve({ address, family });
+            });
+        });
+        expect(singleWithOptions).toEqual({ address: '93.184.216.34', family: 4 });
+
+        const singleWithoutOptions = await new Promise<{ address: string; family: number }>((resolve, reject) => {
+            customLookup('api.example.com', (err: Error | null, address: string, family: number) => {
+                if (err) reject(err);
+                else resolve({ address, family });
+            });
+        });
+        expect(singleWithoutOptions).toEqual({ address: '93.184.216.34', family: 4 });
+
+        expect(lookupAll).toHaveBeenCalledTimes(1);
+    });
+
+    it('兼容 Request 输入、多种 Headers 形态、Uint8Array/ArrayBuffer 请求体，且对公网 IP 字面量不设 SNI', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const calls: Array<{ options: https.RequestOptions; body: Buffer }> = [];
+
+        const httpsRequest = vi.fn((options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                calls.push({ options, body: Buffer.concat(req.writtenChunks) });
+                const res = new FakeIncomingMessage(200, { 'content-type': 'text/plain' });
+                onResponse(res as unknown as http.IncomingMessage);
+                res.emit('data', Buffer.from('ok'));
+                res.complete = true;
+                res.emit('end');
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const reqInput = new Request('https://1.1.1.1/v1', {
+            method: 'POST',
+            headers: new Headers([['HOST', 'spoof.local'], ['X-From-Req', '1']]),
+            body: 'from-request',
+        });
+        await guardedFetch(reqInput);
+
+        await guardedFetch('https://[2606:4700:4700::1111]/v1', {
+            method: 'POST',
+            headers: [['host', 'spoof.local'], ['X-Tuple', '2']],
+            body: new Uint8Array([65, 66, 67]),
+        });
+
+        const arrayBuf = new Uint8Array([88, 89]).buffer;
+        await guardedFetch('https://api.example.com/v1', {
+            method: 'POST',
+            headers: new Headers([['Host', 'spoof.local'], ['X-Headers', '3']]),
+            body: arrayBuf,
+        });
+
+        expect(lookupAll).toHaveBeenCalledTimes(1);
+        expect(calls).toHaveLength(3);
+
+        expect(calls[0].options.servername).toBeUndefined();
+        expect((calls[0].options.headers as Record<string, string>).Host).toBe('1.1.1.1');
+        expect(calls[0].body.toString('utf8')).toBe('from-request');
+
+        expect(calls[1].options.servername).toBeUndefined();
+        expect(calls[1].options.hostname).toBe('2606:4700:4700::1111');
+        expect((calls[1].options.headers as Record<string, string>).Host).toBe('[2606:4700:4700::1111]');
+        expect(calls[1].body.toString('utf8')).toBe('ABC');
+
+        expect(calls[2].options.servername).toBe('api.example.com');
+        expect((calls[2].options.headers as Record<string, string>).Host).toBe('api.example.com');
+        expect(calls[2].body.toString('utf8')).toBe('XY');
+    });
+
+    it.each([301, 302, 303, 307, 308])('拦截 %i 重定向、立即销毁响应流且不发起二次请求', async (statusCode) => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        let observedRes: FakeIncomingMessage | undefined;
+        const httpsRequest = vi.fn((_options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(statusCode, {
+                    location: 'http://169.254.169.254/latest/meta-data/',
+                });
+                observedRes = res;
+                onResponse(res as unknown as http.IncomingMessage);
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const error = await guardedFetch('https://api.example.com/v1').catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(OutboundBlockedError);
+        expect(error).toMatchObject({
+            kind: 'redirect_blocked',
+            message: 'Upstream redirects are not allowed',
+        });
+        expect(observedRes?.destroyed).toBe(true);
+        expect(httpsRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([204, 205])('对 null-body 状态码 %i 正常返回空 body Response', async (statusCode) => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const httpsRequest = vi.fn((_options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(statusCode, {});
+                onResponse(res as unknown as http.IncomingMessage);
+                res.complete = true;
+                res.emit('end');
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const response = await guardedFetch('https://api.example.com/v1');
+        expect(response.status).toBe(statusCode);
+        expect(response.body).toBeNull();
+    });
+
+    it('超过 maxResponseBytes 时立即销毁响应流并报错', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        let observedRes: FakeIncomingMessage | undefined;
+        const httpsRequest = vi.fn((_options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(200, {});
+                observedRes = res;
+                onResponse(res as unknown as http.IncomingMessage);
+                res.emit('data', Buffer.alloc(64, 0x61));
+                res.emit('data', Buffer.alloc(64, 0x62));
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            maxResponseBytes: 100,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        await expect(guardedFetch('https://api.example.com/v1')).rejects.toThrow('Upstream response exceeded size limit');
+        expect(observedRes?.destroyed).toBe(true);
+    });
+
+    it('AbortSignal 已中止时立即拒绝且不发包；传输中中止时销毁请求并清理监听', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        let activeReq: FakeClientRequest | undefined;
+        const httpsRequest = vi.fn(() => {
+            const req = new FakeClientRequest();
+            activeReq = req;
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const alreadyAborted = new AbortController();
+        alreadyAborted.abort();
+        await expect(guardedFetch('https://api.example.com/v1', { signal: alreadyAborted.signal })).rejects.toMatchObject({
+            name: 'AbortError',
+        });
+        expect(lookupAll).not.toHaveBeenCalled();
+        expect(httpsRequest).not.toHaveBeenCalled();
+
+        const liveController = new AbortController();
+        const removeListenerSpy = vi.spyOn(liveController.signal, 'removeEventListener');
+        const pending = guardedFetch('https://api.example.com/v1', { signal: liveController.signal });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        liveController.abort();
+
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        expect(activeReq?.destroyed).toBe(true);
+        expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    });
+
+    it('底层网络错误不泄露内网 IP 或端口细节', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const httpsRequest = vi.fn(() => {
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                const err = Object.assign(new Error('connect ECONNREFUSED 10.0.0.8:8443'), { code: 'ECONNREFUSED' });
+                req.emit('error', err);
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const error = await guardedFetch('https://api.example.com/v1').catch((err: unknown) => err) as Error;
+        expect(error).toBeInstanceOf(Error);
+        expect(error.message).toBe('Upstream request failed');
+        expect(error.message).not.toContain('10.0.0.8');
+        expect(error.message).not.toContain('8443');
+    });
+});
+
+describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () => {
+    let server: http.Server;
+    let serverPort = 0;
+    let requestCount = 0;
+
+    beforeAll(async () => {
+        server = http.createServer((req, res) => {
+            requestCount += 1;
+            if (req.url === '/ok') {
+                const chunks: Buffer[] = [];
+                req.on('data', (chunk: Buffer) => chunks.push(chunk));
+                req.on('end', () => {
+                    res.writeHead(200, { 'content-type': 'application/json' });
+                    res.end(JSON.stringify({
+                        host: req.headers.host,
+                        body: Buffer.concat(chunks).toString('utf8'),
+                    }));
+                });
+                return;
+            }
+            if (req.url === '/redirect') {
+                res.writeHead(302, {
+                    location: 'http://169.254.169.254/latest/meta-data/',
+                });
+                res.end('redirecting');
+                return;
+            }
+            if (req.url === '/huge') {
+                res.writeHead(200, { 'content-type': 'text/plain' });
+                res.write(Buffer.alloc(1024, 0x78));
+                res.end();
+                return;
+            }
+            if (req.url === '/no-content') {
+                res.writeHead(204);
+                res.end();
+                return;
+            }
+            res.writeHead(404);
+            res.end();
+        });
+
+        await new Promise<void>((resolve) => {
+            server.listen(0, '127.0.0.1', () => {
+                const address = server.address() as AddressInfo;
+                serverPort = address.port;
+                resolve();
+            });
+        });
+    });
+
+    afterAll(async () => {
+        await new Promise<void>((resolve, reject) => {
+            server.close((err) => {
+                if (err) reject(err);
+                else resolve();
+            });
+        });
+    });
+
+    const createLocalBridgedFetch = (maxResponseBytes = 256) => {
+        const pinnedPublicIp = '93.184.216.34';
+        const lookupObservations: LookupEntry[][] = [];
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: pinnedPublicIp, family: 4 }]);
+
+        const bridgedHttpRequest: typeof http.request = ((
+            options: http.RequestOptions,
+            callback?: (res: http.IncomingMessage) => void,
+        ) => {
+            const guardedLookup = options.lookup as unknown as (
+                hostname: string,
+                opts: { all: true },
+                cb: (err: Error | null, addresses: LookupEntry[]) => void,
+            ) => void;
+
+            const routedLookup: http.RequestOptions['lookup'] = ((
+                hostname: string,
+                optsOrCb: unknown,
+                maybeCb?: unknown,
+            ) => {
+                const hasOpts = typeof optsOrCb !== 'function';
+                const opts = hasOpts && optsOrCb && typeof optsOrCb === 'object'
+                    ? (optsOrCb as { all?: boolean })
+                    : {};
+                const cb = (hasOpts ? maybeCb : optsOrCb) as (
+                    err: NodeJS.ErrnoException | null,
+                    address?: string | LookupEntry[],
+                    family?: number,
+                ) => void;
+
+                guardedLookup(hostname, { all: true }, (err, addresses) => {
+                    if (err) {
+                        cb(err as NodeJS.ErrnoException);
+                        return;
+                    }
+                    lookupObservations.push(addresses);
+                    if (opts.all) {
+                        cb(null, [{ address: '127.0.0.1', family: 4 }]);
+                    } else {
+                        cb(null, '127.0.0.1', 4);
+                    }
+                });
+            }) as http.RequestOptions['lookup'];
+
+            return http.request({
+                ...options,
+                port: serverPort,
+                lookup: routedLookup,
+            }, callback);
+        }) as unknown as typeof http.request;
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            maxResponseBytes,
+            requestImpl: {
+                http: bridgedHttpRequest,
+                https: vi.fn() as unknown as typeof https.request,
+            },
+        });
+
+        return { guardedFetch, lookupAll, lookupObservations, pinnedPublicIp };
+    };
+
+    it('通过真实 HTTP 往返验证自定义 lookup 调用与 Host 头透传', async () => {
+        requestCount = 0;
+        const { guardedFetch, lookupAll, lookupObservations, pinnedPublicIp } = createLocalBridgedFetch();
+
+        const response = await guardedFetch('http://api.example.test/ok', {
+            method: 'POST',
+            headers: {
+                host: '169.254.169.254',
+                'content-type': 'application/json',
+            },
+            body: '{"ping":1}',
+        });
+
+        expect(response.status).toBe(200);
+        expect(await response.json()).toEqual({
+            host: 'api.example.test',
+            body: '{"ping":1}',
+        });
+        expect(lookupAll).toHaveBeenCalledTimes(1);
+        expect(lookupObservations).toEqual([[{ address: pinnedPublicIp, family: 4 }]]);
+        expect(requestCount).toBe(1);
+    });
+
+    it('真实 302 响应被拒绝且绝不跟随 Location', async () => {
+        requestCount = 0;
+        const { guardedFetch } = createLocalBridgedFetch();
+
+        await expect(guardedFetch('http://api.example.test/redirect')).rejects.toMatchObject({
+            name: 'OutboundBlockedError',
+            kind: 'redirect_blocked',
+            message: 'Upstream redirects are not allowed',
+        });
+        expect(requestCount).toBe(1);
+    });
+
+    it('真实超大响应流被截断销毁并报错', async () => {
+        requestCount = 0;
+        const { guardedFetch } = createLocalBridgedFetch(128);
+
+        await expect(guardedFetch('http://api.example.test/huge')).rejects.toThrow('Upstream response exceeded size limit');
+        expect(requestCount).toBe(1);
+    });
+
+    it('真实 204 响应返回空 body Response', async () => {
+        requestCount = 0;
+        const { guardedFetch } = createLocalBridgedFetch();
+
+        const response = await guardedFetch('http://api.example.test/no-content');
+        expect(response.status).toBe(204);
+        expect(response.body).toBeNull();
+        expect(requestCount).toBe(1);
+    });
+});
