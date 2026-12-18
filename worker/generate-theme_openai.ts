@@ -252,8 +252,8 @@ const extractResponseContentText = (message: { content?: unknown; refusal?: unkn
  * next. Any other failure is thrown as the provider's own error line.
  */
 const requestThemeContent = async (
-    { apiUrl, apiKey, model, adapterId, temperature, systemPrompt, sourcePrompt, fetchImpl }:
-    { apiUrl: string; apiKey: string; model: string; adapterId: string; temperature: number; systemPrompt: string; sourcePrompt: string; fetchImpl?: typeof fetch; },
+    { apiUrl, apiKey, model, adapterId, temperature, systemPrompt, sourcePrompt, fetchImpl, redactErrorLogs }:
+    { apiUrl: string; apiKey: string; model: string; adapterId: string; temperature: number; systemPrompt: string; sourcePrompt: string; fetchImpl?: typeof fetch; redactErrorLogs?: boolean; },
 ) => {
     const adapter = getAiAdapter(adapterId)!;
     return runAttempts({
@@ -299,7 +299,11 @@ const requestThemeContent = async (
                 const errorText = formatOpenAICompatibleErrorText(response, rawText);
                 // A warning, not an error: the runner may still move on to the next attempt. A final
                 // failure is logged by the handler ("Error generating theme").
-                console.warn(`[ai] theme ${attempt.label} failed: ${errorText}`);
+                console.warn(
+                    redactErrorLogs
+                        ? `[ai] theme ${attempt.label} failed: OpenAI compatible API error (${response.status})`
+                        : `[ai] theme ${attempt.label} failed: ${errorText}`,
+                );
                 return withErrorHint(adapter, {
                     ok: false,
                     status: response.status,
@@ -326,7 +330,7 @@ const requestThemeContent = async (
 export async function handleGenerateOpenAITheme(
     request: Request,
     env: WorkerEnv,
-    options?: { fetchImpl?: typeof fetch; },
+    options?: { fetchImpl?: typeof fetch; redactErrorLogs?: boolean; },
 ) {
     if (request.method !== 'POST') {
         return Response.json({ error: 'Method Not Allowed' }, { status: 405 });
@@ -371,6 +375,7 @@ export async function handleGenerateOpenAITheme(
         const content = await requestThemeContent({
             apiUrl, apiKey, model, adapterId: connection.adapterId, temperature, systemPrompt, sourcePrompt,
             fetchImpl: options?.fetchImpl,
+            redactErrorLogs: options?.redactErrorLogs,
         });
 
         // Attempt to parse JSON
@@ -397,7 +402,11 @@ export async function handleGenerateOpenAITheme(
 
         return Response.json(dualTheme);
     } catch (error) {
-        console.error('Error generating theme:', error);
+        if (options?.redactErrorLogs) {
+            console.error('Error generating theme: OpenAI theme generation failed');
+        } else {
+            console.error('Error generating theme:', error);
+        }
         const errorMessage = error instanceof Error ? error.message : 'Internal Server Error';
         return Response.json({ error: errorMessage }, { status: 500 });
     }

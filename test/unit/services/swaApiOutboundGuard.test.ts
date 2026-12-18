@@ -5,7 +5,10 @@ import net, { type AddressInfo } from 'node:net';
 import zlib from 'node:zlib';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { resetLearnedAttempts } from '../../../shared/ai/attemptRunner.mjs';
-import { resetOpenAICompatibleCapabilities } from '../../../shared/openAICompatibleRequest.mjs';
+import {
+    getOpenAICompatibleCapabilityCacheSize,
+    resetOpenAICompatibleCapabilities,
+} from '../../../shared/openAICompatibleRequest.mjs';
 import {
     OutboundBlockedError,
     createGuardedFetch,
@@ -120,6 +123,8 @@ describe('isPublicUnicastIp', () => {
         '2001::1',
         '2001:1::1',
         '2001:1::2',
+        '2001:1::3',
+        '2001:1ff::1',
         '2001:2::1',
         '2001:3::1',
         '2001:4:112::1',
@@ -1973,5 +1978,109 @@ describe('relayOpenAiTheme 与 relayGeminiTheme 端到端中继验证', () => {
         };
         expect(theme.light.name).toBe('晨雾微光');
         expect(theme.dark.name).toBe('夜雨星辰');
+    });
+
+    it('relayGeminiTheme 对非 2xx 敏感错误正文同样执行脱敏，同时保留已知安全契约错误', async () => {
+        const sensitiveHandler = vi.fn(async () => Response.json(
+            { error: 'GoogleGenerativeAI Error: [500] upstream internal detail secret-token-xyz at 10.0.0.9' },
+            { status: 500 },
+        ));
+        const sanitized = await relayGeminiTheme(JSON.stringify({
+            lyricsText: '夏风与星海',
+            apiKey: 'gemini-user-key',
+        }), sensitiveHandler);
+
+        expect(sanitized.status).toBe(500);
+        expect(JSON.parse(sanitized.body)).toEqual({ error: 'Internal Server Error' });
+        expect(sanitized.body).not.toContain('secret-token-xyz');
+        expect(sanitized.body).not.toContain('10.0.0.9');
+
+        const contractHandler = vi.fn(async () => Response.json(
+            { error: 'Missing lyricsText' },
+            { status: 400 },
+        ));
+        const contractRes = await relayGeminiTheme(JSON.stringify({ apiKey: 'gemini-user-key' }), contractHandler);
+        expect(contractRes.status).toBe(400);
+        expect(JSON.parse(contractRes.body)).toEqual({ error: 'Missing lyricsText' });
+    });
+
+    it('relayOpenAiTheme 在服务端日志中也剥离下游敏感错误响应正文', async () => {
+        const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const { fetchImpl } = createMockGuardedFetch(lookupAll, () => ({
+            status: 500,
+            headers: { 'content-type': 'text/html' },
+            body: '<html>Secret Internal Token: sk-log-leak-999 at 10.20.30.40</html>',
+        }));
+
+        const result = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: '海边的风',
+            apiKey: 'sk-test',
+            apiUrl: 'https://log-redact.example.test/v1',
+        }), { fetchImpl });
+
+        expect(result.status).toBe(500);
+        expect(JSON.parse(result.body)).toEqual({ error: 'OpenAI compatible API error (500)' });
+
+        const loggedText = [
+            ...warnSpy.mock.calls.flat().map(String),
+            ...errorSpy.mock.calls.flat().map(String),
+        ].join('\n');
+        expect(loggedText).not.toContain('sk-log-leak-999');
+        expect(loggedText).not.toContain('10.20.30.40');
+    });
+
+    it('出站被拒绝或下游失败的匿名请求不写入能力缓存，且成功记录数受上限约束', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        resetOpenAICompatibleCapabilities();
+
+        const privateLookup = vi.fn<LookupAllFn>(async () => [{ address: '10.0.0.8', family: 4 }]);
+        const blockedFetch = createGuardedFetch({ lookupAll: privateLookup });
+
+        for (let i = 0; i < 10; i += 1) {
+            const res = await relayOpenAiTheme(JSON.stringify({
+                lyricsText: '测试歌词',
+                apiKey: 'sk-test',
+                apiUrl: `https://blocked-${i}.example.test/v1`,
+                apiModel: `model-${i}`,
+            }), { fetchImpl: blockedFetch });
+            expect(res.status).toBe(400);
+        }
+        expect(getOpenAICompatibleCapabilityCacheSize()).toBe(0);
+
+        const publicLookup = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const { fetchImpl: failFetch } = createMockGuardedFetch(publicLookup, () => ({
+            status: 401,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ error: { message: 'Invalid API key' } }),
+        }));
+        const failRes = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: '测试歌词',
+            apiKey: 'sk-bad',
+            apiUrl: 'https://auth-fail.example.test/v1',
+            apiModel: 'custom-model',
+        }), { fetchImpl: failFetch });
+        expect(failRes.status).toBe(500);
+        expect(getOpenAICompatibleCapabilityCacheSize()).toBe(0);
+
+        const { fetchImpl: okFetch } = createMockGuardedFetch(publicLookup, () => ({
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                choices: [{ finish_reason: 'stop', message: { content: validDualThemePayload } }],
+            }),
+        }));
+        for (let i = 0; i < 270; i += 1) {
+            const okRes = await relayOpenAiTheme(JSON.stringify({
+                lyricsText: '测试歌词',
+                apiKey: 'sk-ok',
+                apiUrl: `https://ok-${i}.example.test/v1`,
+                apiModel: `model-${i}`,
+            }), { fetchImpl: okFetch });
+            expect(okRes.status).toBe(200);
+        }
+        expect(getOpenAICompatibleCapabilityCacheSize()).toBe(256);
     });
 });

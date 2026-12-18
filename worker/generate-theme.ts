@@ -63,7 +63,11 @@ type WorkerEnv = {
     GEMINI_API_KEY?: string;
 };
 
-export async function handleGenerateTheme(request: Request, env: WorkerEnv) {
+export async function handleGenerateTheme(
+    request: Request,
+    env: WorkerEnv,
+    options?: { redactErrorLogs?: boolean; },
+) {
     if (request.method !== 'POST') {
         return Response.json({ error: 'Method Not Allowed' }, { status: 405 });
     }
@@ -188,7 +192,11 @@ export async function handleGenerateTheme(request: Request, env: WorkerEnv) {
 
         return Response.json(dualTheme);
     } catch (error) {
-        console.error('Error generating theme:', error);
+        if (options?.redactErrorLogs) {
+            console.error('Error generating theme: Gemini theme generation failed');
+        } else {
+            console.error('Error generating theme:', error);
+        }
         const errorMessage = error instanceof Error ? error.message : 'Internal Server Error';
         return Response.json({ error: errorMessage }, { status: 500 });
     }

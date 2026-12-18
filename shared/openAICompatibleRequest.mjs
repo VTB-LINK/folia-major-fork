@@ -1,19 +1,33 @@
 // Shared OpenAI-compatible bounded request-shape negotiation. Which provider an endpoint is comes
 // from shared/ai/providerRegistry.mjs (inferAiProviderFromUrl); callers pass its id as `provider`.
 
+const MAX_CAPABILITY_CACHE_ENTRIES = 256;
 const capabilityCache = new Map();
 
-const getCapabilities = (apiUrl, model) => {
+const readCapabilities = (apiUrl, model) => {
   const key = JSON.stringify([apiUrl, model]);
-  let capabilities = capabilityCache.get(key);
-  if (!capabilities) {
-    capabilities = {};
-    capabilityCache.set(key, capabilities);
+  const existing = capabilityCache.get(key);
+  if (existing) {
+    capabilityCache.delete(key);
+    capabilityCache.set(key, existing);
   }
-  return capabilities;
+  return existing;
+};
+
+const writeCapabilities = (apiUrl, model, patch) => {
+  const key = JSON.stringify([apiUrl, model]);
+  const next = { ...(capabilityCache.get(key) ?? {}), ...patch };
+  if (capabilityCache.has(key)) {
+    capabilityCache.delete(key);
+  } else if (capabilityCache.size >= MAX_CAPABILITY_CACHE_ENTRIES) {
+    const oldestKey = capabilityCache.keys().next().value;
+    if (oldestKey !== undefined) capabilityCache.delete(oldestKey);
+  }
+  capabilityCache.set(key, next);
 };
 
 export const resetOpenAICompatibleCapabilities = () => capabilityCache.clear();
+export const getOpenAICompatibleCapabilityCacheSize = () => capabilityCache.size;
 
 const parseErrorPayload = (text) => {
   try {
@@ -100,11 +114,11 @@ export const sendOpenAICompatibleRequest = async ({
   rejectsFormat = rejectsOpenAICompatibleParameter,
 }) => {
   const requestBody = { ...body };
-  const capabilities = getCapabilities(apiUrl, requestBody.model);
+  const capabilities = readCapabilities(apiUrl, requestBody.model);
   let droppedFormat = false;
 
-  if (provider !== 'openai' && capabilities.responseFormat === false) delete requestBody.response_format;
-  if (capabilities.tokenField === 'max_completion_tokens' && requestBody.max_tokens !== undefined) {
+  if (provider !== 'openai' && capabilities?.responseFormat === false) delete requestBody.response_format;
+  if (capabilities?.tokenField === 'max_completion_tokens' && requestBody.max_tokens !== undefined) {
     requestBody.max_completion_tokens = requestBody.max_tokens;
     delete requestBody.max_tokens;
   }
@@ -113,9 +127,11 @@ export const sendOpenAICompatibleRequest = async ({
     const response = await fetchImpl(apiUrl, { ...init, body: JSON.stringify(requestBody) });
     if (response.ok) {
       if (provider !== 'openai') {
-        if (droppedFormat) capabilities.responseFormat = false;
-        if (requestBody.max_completion_tokens !== undefined) capabilities.tokenField = 'max_completion_tokens';
-        else if (requestBody.max_tokens !== undefined) capabilities.tokenField = 'max_tokens';
+        const patch = {};
+        if (droppedFormat) patch.responseFormat = false;
+        if (requestBody.max_completion_tokens !== undefined) patch.tokenField = 'max_completion_tokens';
+        else if (requestBody.max_tokens !== undefined) patch.tokenField = 'max_tokens';
+        if (Object.keys(patch).length > 0) writeCapabilities(apiUrl, requestBody.model, patch);
       }
       return response;
     }

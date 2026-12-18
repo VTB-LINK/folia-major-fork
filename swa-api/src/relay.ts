@@ -117,24 +117,41 @@ function buildWorkerRequest(forwardBody: string): Request {
     });
 }
 
-// 中继 Gemini 主题生成请求：校验 UTF-8 字节上限并提取用户自带 GEMINI_API_KEY。
+// 中继 Gemini 主题生成请求：校验 UTF-8 字节上限、提取用户自带 GEMINI_API_KEY 并脱敏非 2xx 错误响应。
 export async function relayGeminiTheme(
     rawBody: string,
-    handler: (req: Request, env: Record<string, string | undefined>) => Promise<Response> = handleGenerateTheme,
+    handler: (
+        req: Request,
+        env: Record<string, string | undefined>,
+        options?: { redactErrorLogs?: boolean },
+    ) => Promise<Response> = handleGenerateTheme,
 ): Promise<RelayResult> {
     if (Buffer.byteLength(rawBody, 'utf8') > MAX_BODY_BYTES) {
         return jsonResult(413, { error: BODY_TOO_LARGE_ERROR });
     }
 
     const { data, forwardBody } = parseRelayBody(rawBody);
-    const response = await handler(buildWorkerRequest(forwardBody), {
-        GEMINI_API_KEY: str(ownProp(data, 'apiKey')),
-    });
+    const response = await handler(
+        buildWorkerRequest(forwardBody),
+        {
+            GEMINI_API_KEY: str(ownProp(data, 'apiKey')),
+        },
+        { redactErrorLogs: true },
+    );
+
+    const responseBody = await response.text();
+    if (response.status < 200 || response.status >= 300) {
+        return {
+            status: response.status,
+            headers: { 'content-type': 'application/json' },
+            body: sanitizeDownstreamErrorBody(responseBody),
+        };
+    }
 
     return {
         status: response.status,
         headers: { 'content-type': response.headers.get('content-type') ?? 'application/json' },
-        body: await response.text(),
+        body: responseBody,
     };
 }
 
@@ -178,7 +195,7 @@ export async function relayOpenAiTheme(
             OPENAI_API_URL: validation.url?.href,
             OPENAI_API_MODEL: str(ownProp(data, 'apiModel')),
         },
-        { fetchImpl: trackingFetch },
+        { fetchImpl: trackingFetch, redactErrorLogs: true },
     );
 
     if (blockedError !== null) {

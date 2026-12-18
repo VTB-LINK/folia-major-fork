@@ -22,6 +22,7 @@ import { rejectsCompatibleParameter } from './compatibleBody.mjs';
  */
 
 // Learned attempt per adapter, task, URL and model. Only valid in this process or instance.
+const MAX_LEARNED_ATTEMPT_ENTRIES = 256;
 const learnedAttempts = new Map();
 
 /** Forgets every learned attempt (tests). */
@@ -81,7 +82,15 @@ export async function walkAttempts({ adapter, task, url, model, attempts, send, 
         }
 
         if (result.content) {
-            cache?.set(key, index);
+            if (cache) {
+                if (cache.has(key)) {
+                    cache.delete(key);
+                } else if (cache === learnedAttempts && cache.size >= MAX_LEARNED_ATTEMPT_ENTRIES) {
+                    const oldestKey = cache.keys().next().value;
+                    if (oldestKey !== undefined) cache.delete(oldestKey);
+                }
+                cache.set(key, index);
+            }
             return { result, attempt, index };
         }
         if (!isLast && result.exhausted) {

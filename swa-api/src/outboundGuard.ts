@@ -152,24 +152,7 @@ function isPublicUnicastIpv6Groups(groups: Uint16Array): boolean {
 
     if (g0 === 0x2001) {
         const g1 = groups[1];
-        const g2 = groups[2];
-        if (g1 === 0x0000) return false; // 2001::/32 (Teredo)
-        if (
-            g1 === 0x0001
-            && g2 === 0
-            && groups[3] === 0
-            && groups[4] === 0
-            && groups[5] === 0
-            && groups[6] === 0
-            && (groups[7] === 0x0001 || groups[7] === 0x0002)
-        ) {
-            return false; // 2001:1::1/128, 2001:1::2/128
-        }
-        if (g1 === 0x0002 && g2 === 0x0000) return false; // 2001:2::/48 (Benchmarking)
-        if (g1 === 0x0003) return false; // 2001:3::/32 (AMT)
-        if (g1 === 0x0004 && g2 === 0x0112) return false; // 2001:4:112::/48 (AS112-v6)
-        if ((g1 & 0xfff0) === 0x0010) return false; // 2001:10::/28 (ORCHID)
-        if ((g1 & 0xfff0) === 0x0020) return false; // 2001:20::/28 (ORCHIDv2)
+        if ((g1 & 0xfe00) === 0x0000) return false; // 2001:0000::/23 (RFC 2928 / RFC 6890 IETF Protocol Assignments)
         if (g1 === 0x0db8) return false; // 2001:db8::/32 (Documentation)
     }
 
