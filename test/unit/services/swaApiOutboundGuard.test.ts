@@ -1315,6 +1315,133 @@ describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () =
         expect(await emptyRes.text()).toBe('');
         expect(requestCount).toBe(3);
     });
+
+    const withChunkedDeflateServer = async (
+        run: (ctx: {
+            port: number;
+            waitForFirstChunkFlushed: () => Promise<http.ServerResponse>;
+            waitForConnectionClosed: () => Promise<void>;
+        }) => Promise<void>,
+    ) => {
+        const sockets = new Set<net.Socket>();
+        let resolveFirstFlushed!: (res: http.ServerResponse) => void;
+        const firstFlushed = new Promise<http.ServerResponse>((resolve) => {
+            resolveFirstFlushed = resolve;
+        });
+        let resolveClosed!: () => void;
+        const connectionClosed = new Promise<void>((resolve) => {
+            resolveClosed = resolve;
+        });
+
+        const chunkedServer = http.createServer((req, res) => {
+            req.socket.on('close', () => resolveClosed());
+            res.on('close', () => resolveClosed());
+            res.writeHead(200, {
+                'content-type': 'application/json',
+                'content-encoding': 'deflate',
+            });
+            res.flushHeaders();
+            const compressed = zlib.deflateSync(Buffer.from(JSON.stringify({ ok: true }), 'utf8'));
+            const firstChunk = Buffer.concat([compressed, Buffer.from('trail', 'utf8')]);
+            res.write(firstChunk, () => {
+                resolveFirstFlushed(res);
+            });
+        });
+        chunkedServer.on('connection', (socket) => {
+            sockets.add(socket);
+            socket.on('close', () => sockets.delete(socket));
+        });
+
+        await new Promise<void>((resolve) => {
+            chunkedServer.listen(0, '127.0.0.1', () => resolve());
+        });
+        const port = (chunkedServer.address() as AddressInfo).port;
+
+        try {
+            await run({
+                port,
+                waitForFirstChunkFlushed: () => firstFlushed,
+                waitForConnectionClosed: () => connectionClosed,
+            });
+        } finally {
+            for (const socket of sockets) {
+                socket.destroy();
+            }
+            await new Promise<void>((resolve, reject) => {
+                chunkedServer.close((err) => {
+                    if (err) reject(err);
+                    else resolve();
+                });
+            });
+        }
+    };
+
+    it('真实分块 deflate 响应提前结束压缩流后继续发送超限尾随字节时必须拒绝并断连', async () => {
+        await withChunkedDeflateServer(async ({ port, waitForFirstChunkFlushed, waitForConnectionClosed }) => {
+            const { guardedFetch } = createLocalBridgedFetch(256, port);
+            let settled = false;
+            const pending = guardedFetch('http://api.example.test/chunked-deflate');
+            void pending.then(
+                () => { settled = true; },
+                () => { settled = true; },
+            );
+
+            const serverRes = await waitForFirstChunkFlushed();
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            expect(settled).toBe(false);
+
+            serverRes.write(Buffer.alloc(300, 0x78));
+            await expect(pending).rejects.toThrow('Upstream response exceeded size limit');
+            await waitForConnectionClosed();
+        });
+    }, 3000);
+
+    it('真实分块 deflate 响应在压缩流结束但 HTTP 未结束期间触发 AbortSignal 及时拒绝并断连', async () => {
+        await withChunkedDeflateServer(async ({ port, waitForFirstChunkFlushed, waitForConnectionClosed }) => {
+            const { guardedFetch } = createLocalBridgedFetch(256, port);
+            const controller = new AbortController();
+            let settled = false;
+            const pending = guardedFetch('http://api.example.test/chunked-deflate', {
+                signal: controller.signal,
+            });
+            void pending.then(
+                () => { settled = true; },
+                () => { settled = true; },
+            );
+
+            await waitForFirstChunkFlushed();
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            expect(settled).toBe(false);
+
+            controller.abort();
+            await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+            await waitForConnectionClosed();
+        });
+    }, 3000);
+
+    it('真实分块 deflate 响应带少量尾随字节须等待 HTTP 完整结束后才 resolve 并返回正确解压正文', async () => {
+        await withChunkedDeflateServer(async ({ port, waitForFirstChunkFlushed }) => {
+            const { guardedFetch } = createLocalBridgedFetch(256, port);
+            let settled = false;
+            const pending = guardedFetch('http://api.example.test/chunked-deflate');
+            void pending.then(
+                () => { settled = true; },
+                () => { settled = true; },
+            );
+
+            const serverRes = await waitForFirstChunkFlushed();
+            await new Promise((resolve) => setTimeout(resolve, 60));
+            expect(settled).toBe(false);
+
+            serverRes.write(Buffer.from('more', 'utf8'));
+            serverRes.end();
+            const response = await pending;
+            expect(response.status).toBe(200);
+            expect(response.headers.get('content-encoding')).toBeNull();
+            expect(response.headers.get('content-length')).toBeNull();
+            expect(await response.json()).toEqual({ ok: true });
+        });
+    }, 3000);
 });
 
 describe('relayOpenAiTheme 与 relayGeminiTheme 端到端中继验证', () => {

@@ -782,6 +782,15 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
                     const chunks: Buffer[] = [];
                     let rawBytes = 0;
                     let decodedBytes = 0;
+                    let resEnded = false;
+                    let entryEnded = false;
+                    let decoderEnded = false;
+
+                    const resumeResponseIfPaused = () => {
+                        if (!settled && !resEnded && !res.destroyed && typeof res.resume === 'function') {
+                            res.resume();
+                        }
+                    };
 
                     const finishResponse = (bodyChunks: Buffer[], totalLength: number, decompressed: boolean) => {
                         try {
@@ -793,12 +802,19 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
                             const statusText = res.statusMessage ?? '';
                             if (isNullBodyStatus(status)) {
                                 settleResolve(new Response(null, { status, statusText, headers }));
-                                return;
+                            } else {
+                                const merged = Buffer.concat(bodyChunks, totalLength);
+                                const copy = new Uint8Array(merged.byteLength);
+                                copy.set(merged);
+                                settleResolve(new Response(copy, { status, statusText, headers }));
                             }
-                            const merged = Buffer.concat(bodyChunks, totalLength);
-                            const copy = new Uint8Array(merged.byteLength);
-                            copy.set(merged);
-                            settleResolve(new Response(copy, { status, statusText, headers }));
+                            const decoders = activeDecoders;
+                            activeDecoders = [];
+                            for (const decoder of decoders) {
+                                if (!decoder.destroyed) {
+                                    decoder.destroy();
+                                }
+                            }
                         } catch {
                             failAndDestroy(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
                         }
@@ -836,6 +852,11 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
                             }
                         }
 
+                        decoders[0].on('end', () => {
+                            entryEnded = true;
+                            resumeResponseIfPaused();
+                        });
+
                         const tailDecoder = decoders[decoders.length - 1];
                         tailDecoder.on('data', (outChunk: Buffer | string) => {
                             if (settled) return;
@@ -850,10 +871,15 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
                         });
                         tailDecoder.on('end', () => {
                             if (settled) return;
-                            finishResponse(chunks, decodedBytes, true);
+                            decoderEnded = true;
+                            if (resEnded) {
+                                finishResponse(chunks, decodedBytes, true);
+                                return;
+                            }
+                            resumeResponseIfPaused();
                         });
                         tailDecoder.on('close', () => {
-                            if (!settled) {
+                            if (!settled && !decoderEnded) {
                                 chunks.length = 0;
                                 failAndDestroy(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
                             }
@@ -878,18 +904,19 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
                             chunks.push(buf);
                             return;
                         }
+                        if (decoderEnded || entryEnded) {
+                            return;
+                        }
                         try {
                             const entryDecoder = ensureDecoderPipeline();
-                            if (settled || entryDecoder.destroyed) {
+                            if (settled || decoderEnded || entryEnded || entryDecoder.destroyed || entryDecoder.writableEnded) {
                                 return;
                             }
                             const canContinue = entryDecoder.write(buf);
-                            if (!canContinue && !settled && typeof res.pause === 'function') {
+                            if (!canContinue && !settled && !decoderEnded && !entryEnded && typeof res.pause === 'function') {
                                 res.pause();
                                 entryDecoder.once('drain', () => {
-                                    if (!settled && !res.destroyed && typeof res.resume === 'function') {
-                                        res.resume();
-                                    }
+                                    resumeResponseIfPaused();
                                 });
                             }
                         } catch {
@@ -900,6 +927,7 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
 
                     res.on('end', () => {
                         if (settled) return;
+                        resEnded = true;
                         if (encodings.length === 0) {
                             finishResponse(chunks, rawBytes, false);
                             return;
@@ -908,9 +936,13 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
                             finishResponse([], 0, true);
                             return;
                         }
+                        if (decoderEnded) {
+                            finishResponse(chunks, decodedBytes, true);
+                            return;
+                        }
                         try {
                             const entryDecoder = activeDecoders[0];
-                            if (!entryDecoder.destroyed) {
+                            if (!entryDecoder.destroyed && !entryDecoder.writableEnded) {
                                 entryDecoder.end();
                             }
                         } catch {
@@ -925,7 +957,7 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
                     });
 
                     res.on('close', () => {
-                        if (!settled && !res.complete) {
+                        if (!settled && (!resEnded || !res.complete)) {
                             chunks.length = 0;
                             failAndDestroy(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
                         }
