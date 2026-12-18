@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import type https from 'node:https';
-import type { AddressInfo } from 'node:net';
+import net, { type AddressInfo } from 'node:net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
     OutboundBlockedError,
@@ -438,7 +438,7 @@ describe('createGuardedFetch', () => {
         expect(httpsRequest).toHaveBeenCalledTimes(1);
     });
 
-    it.each([204, 205])('对 null-body 状态码 %i 正常返回空 body Response', async (statusCode) => {
+    it.each([204, 205, 304])('对无 Location 头的 null-body 状态码 %i 正常返回空 body Response', async (statusCode) => {
         const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
         const httpsRequest = vi.fn((_options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
             const req = new FakeClientRequest();
@@ -462,6 +462,39 @@ describe('createGuardedFetch', () => {
         const response = await guardedFetch('https://api.example.com/v1');
         expect(response.status).toBe(statusCode);
         expect(response.body).toBeNull();
+    });
+
+    it('带 Location 头的 304 响应按重定向拦截并销毁流', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        let observedRes: FakeIncomingMessage | undefined;
+        const httpsRequest = vi.fn((_options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(304, {
+                    location: 'http://169.254.169.254/latest/meta-data/',
+                });
+                observedRes = res;
+                onResponse(res as unknown as http.IncomingMessage);
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const error = await guardedFetch('https://api.example.com/v1').catch((err: unknown) => err);
+        expect(error).toBeInstanceOf(OutboundBlockedError);
+        expect(error).toMatchObject({
+            kind: 'redirect_blocked',
+            message: 'Upstream redirects are not allowed',
+        });
+        expect(observedRes?.destroyed).toBe(true);
+        expect(httpsRequest).toHaveBeenCalledTimes(1);
     });
 
     it('超过 maxResponseBytes 时立即销毁响应流并报错', async () => {
@@ -553,6 +586,138 @@ describe('createGuardedFetch', () => {
         expect(error.message).not.toContain('10.0.0.8');
         expect(error.message).not.toContain('8443');
     });
+
+    it('DNS 解析挂起期间触发 AbortSignal 及时以 AbortError 拒绝且不发起底层请求', async () => {
+        let rejectLookup: ((reason?: unknown) => void) | undefined;
+        const lookupAll = vi.fn<LookupAllFn>(() => new Promise((_resolve, reject) => {
+            rejectLookup = reject;
+        }));
+        const httpRequest = vi.fn();
+        const httpsRequest = vi.fn();
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: httpRequest as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const controller = new AbortController();
+        const removeListenerSpy = vi.spyOn(controller.signal, 'removeEventListener');
+        const pending = guardedFetch('https://api.example.com/v1', { signal: controller.signal });
+        controller.abort();
+
+        await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        expect(lookupAll).toHaveBeenCalledTimes(1);
+        expect(httpRequest).not.toHaveBeenCalled();
+        expect(httpsRequest).not.toHaveBeenCalled();
+        expect(removeListenerSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+
+        // 取消后原 DNS Promise 即使晚些拒绝也不得产生未处理拒绝。
+        rejectLookup?.(new Error('late dns error'));
+        await new Promise((resolve) => setTimeout(resolve, 10));
+    }, 1500);
+
+    it('请求体异步读取挂起期间触发 AbortSignal 及时以 AbortError 拒绝且不发起底层请求', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const httpRequest = vi.fn();
+        const httpsRequest = vi.fn();
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: httpRequest as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        let rejectBodyRead: ((reason?: unknown) => void) | undefined;
+        const hangingRequest = new Request('https://api.example.com/v1', {
+            method: 'POST',
+            body: 'seed',
+        });
+        vi.spyOn(hangingRequest, 'arrayBuffer').mockImplementation(() => new Promise((_resolve, reject) => {
+            rejectBodyRead = reject;
+        }));
+
+        const reqController = new AbortController();
+        const reqRemoveSpy = vi.spyOn(reqController.signal, 'removeEventListener');
+        const pendingReq = guardedFetch(hangingRequest, { signal: reqController.signal });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        reqController.abort();
+
+        await expect(pendingReq).rejects.toMatchObject({ name: 'AbortError' });
+        expect(httpRequest).not.toHaveBeenCalled();
+        expect(httpsRequest).not.toHaveBeenCalled();
+        expect(reqRemoveSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+
+        rejectBodyRead?.(new Error('late body error'));
+
+        const hangingBlob = new Blob(['seed']);
+        vi.spyOn(hangingBlob, 'arrayBuffer').mockImplementation(() => new Promise(() => {}));
+        const blobController = new AbortController();
+        const pendingBlob = guardedFetch('https://api.example.com/v1', {
+            method: 'POST',
+            body: hangingBlob,
+            signal: blobController.signal,
+        });
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        blobController.abort();
+
+        await expect(pendingBlob).rejects.toMatchObject({ name: 'AbortError' });
+        expect(httpRequest).not.toHaveBeenCalled();
+        expect(httpsRequest).not.toHaveBeenCalled();
+    }, 1500);
+
+    it('收到 upgrade 事件时立即拒绝并销毁 socket 与请求', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        let observedReq: FakeClientRequest | undefined;
+        let observedRes: FakeIncomingMessage | undefined;
+        const fakeSocket = { destroy: vi.fn() };
+        const httpsRequest = vi.fn(() => {
+            const req = new FakeClientRequest();
+            observedReq = req;
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(101, { upgrade: 'websocket', connection: 'Upgrade' });
+                observedRes = res;
+                req.emit('upgrade', res, fakeSocket, Buffer.alloc(0));
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        await expect(guardedFetch('https://api.example.com/v1')).rejects.toThrow('Upstream returned an invalid HTTP response');
+        expect(fakeSocket.destroy).toHaveBeenCalledTimes(1);
+        expect(observedRes?.destroyed).toBe(true);
+        expect(observedReq?.destroyed).toBe(true);
+    }, 1500);
+
+    it('未收到响应前 req 触发 close 事件时及时拒绝而不悬挂', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const httpsRequest = vi.fn(() => {
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                req.emit('close');
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        await expect(guardedFetch('https://api.example.com/v1')).rejects.toThrow('Upstream request failed');
+    }, 1500);
 });
 
 describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () => {
@@ -593,6 +758,16 @@ describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () =
                 res.end();
                 return;
             }
+            if (req.url === '/not-modified') {
+                res.writeHead(304, { etag: '"v1"' });
+                res.end();
+                return;
+            }
+            if (req.url === '/not-modified-redirect') {
+                res.writeHead(304, { location: 'http://169.254.169.254/latest/meta-data/' });
+                res.end();
+                return;
+            }
             res.writeHead(404);
             res.end();
         });
@@ -615,7 +790,7 @@ describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () =
         });
     });
 
-    const createLocalBridgedFetch = (maxResponseBytes = 256) => {
+    const createLocalBridgedFetch = (maxResponseBytes = 256, targetPort = serverPort) => {
         const pinnedPublicIp = '93.184.216.34';
         const lookupObservations: LookupEntry[][] = [];
         const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: pinnedPublicIp, family: 4 }]);
@@ -661,7 +836,7 @@ describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () =
 
             return http.request({
                 ...options,
-                port: serverPort,
+                port: targetPort,
                 lookup: routedLookup,
             }, callback);
         }) as unknown as typeof http.request;
@@ -730,4 +905,61 @@ describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () =
         expect(response.body).toBeNull();
         expect(requestCount).toBe(1);
     });
+
+    it('真实无 Location 头的 304 返回空 body Response，带 Location 头的 304 被拦截', async () => {
+        requestCount = 0;
+        const { guardedFetch } = createLocalBridgedFetch();
+
+        const notModified = await guardedFetch('http://api.example.test/not-modified');
+        expect(notModified.status).toBe(304);
+        expect(notModified.body).toBeNull();
+        expect(notModified.headers.get('etag')).toBe('"v1"');
+
+        await expect(guardedFetch('http://api.example.test/not-modified-redirect')).rejects.toMatchObject({
+            name: 'OutboundBlockedError',
+            kind: 'redirect_blocked',
+            message: 'Upstream redirects are not allowed',
+        });
+        expect(requestCount).toBe(2);
+    });
+
+    it('真实上游返回 101 Switching Protocols 时及时拒绝并断开连接', async () => {
+        const sockets = new Set<net.Socket>();
+        const rawServer = net.createServer((socket) => {
+            sockets.add(socket);
+            socket.on('close', () => sockets.delete(socket));
+            socket.once('data', () => {
+                socket.write(
+                    'HTTP/1.1 101 Switching Protocols\r\n'
+                    + 'Upgrade: websocket\r\n'
+                    + 'Connection: Upgrade\r\n\r\n',
+                );
+            });
+        });
+
+        await new Promise<void>((resolve) => {
+            rawServer.listen(0, '127.0.0.1', () => resolve());
+        });
+        const rawPort = (rawServer.address() as AddressInfo).port;
+
+        try {
+            const { guardedFetch } = createLocalBridgedFetch(256, rawPort);
+            await expect(guardedFetch('http://api.example.test/upgrade', {
+                headers: {
+                    Connection: 'Upgrade',
+                    Upgrade: 'websocket',
+                },
+            })).rejects.toThrow('Upstream returned an invalid HTTP response');
+        } finally {
+            for (const socket of sockets) {
+                socket.destroy();
+            }
+            await new Promise<void>((resolve, reject) => {
+                rawServer.close((err) => {
+                    if (err) reject(err);
+                    else resolve();
+                });
+            });
+        }
+    }, 2000);
 });

@@ -446,6 +446,46 @@ function createAbortError(reason: unknown): Error {
     return err;
 }
 
+// 让不支持 AbortSignal 的异步操作与 signal 竞态，保证取消时及时拒绝且不遗留监听或未处理拒绝。
+function raceWithSignal<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    if (!signal) {
+        return promise;
+    }
+    if (signal.aborted) {
+        void promise.catch(() => undefined);
+        return Promise.reject(createAbortError(signal.reason));
+    }
+
+    return new Promise<T>((resolve, reject) => {
+        let settled = false;
+
+        const onAbort = () => {
+            if (settled) return;
+            settled = true;
+            signal.removeEventListener('abort', onAbort);
+            void promise.catch(() => undefined);
+            reject(createAbortError(signal.reason));
+        };
+
+        signal.addEventListener('abort', onAbort, { once: true });
+
+        promise.then(
+            (value) => {
+                if (settled) return;
+                settled = true;
+                signal.removeEventListener('abort', onAbort);
+                resolve(value);
+            },
+            (error: unknown) => {
+                if (settled) return;
+                settled = true;
+                signal.removeEventListener('abort', onAbort);
+                reject(error);
+            },
+        );
+    });
+}
+
 function toSafeNetworkError(error: unknown, signal: AbortSignal | undefined): Error {
     if (signal?.aborted) {
         return createAbortError(signal.reason);
@@ -541,7 +581,7 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
         } else {
             let resolved: readonly LookupEntry[];
             try {
-                resolved = await lookupAll(connectHost);
+                resolved = await raceWithSignal(lookupAll(connectHost), signal);
             } catch (error) {
                 if (error instanceof OutboundBlockedError) {
                     throw error;
@@ -578,9 +618,9 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
 
         let bodyBuffer: Buffer | null = null;
         if (init?.body !== undefined) {
-            bodyBuffer = await normalizeRequestBody(init.body);
+            bodyBuffer = await raceWithSignal(normalizeRequestBody(init.body), signal);
         } else if (isRequestInput && input.body !== null && method !== 'GET' && method !== 'HEAD') {
-            bodyBuffer = Buffer.from(await input.arrayBuffer());
+            bodyBuffer = Buffer.from(await raceWithSignal(input.arrayBuffer(), signal));
         }
 
         if (signal?.aborted) {
@@ -643,7 +683,7 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
                     });
 
                     const status = res.statusCode ?? 0;
-                    if (status >= 300 && status < 400) {
+                    if (status >= 300 && status < 400 && (status !== 304 || res.headers.location !== undefined)) {
                         settleReject(new OutboundBlockedError('redirect_blocked', REDIRECT_BLOCKED_ERROR));
                         res.destroy();
                         activeReq?.destroy();
@@ -728,6 +768,19 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
 
             req.on('error', (error) => {
                 settleReject(toSafeNetworkError(error, signal));
+            });
+
+            req.on('upgrade', (res, socket) => {
+                settleReject(new Error('Upstream returned an invalid HTTP response'));
+                res.destroy();
+                socket.destroy();
+                req.destroy();
+            });
+
+            req.on('close', () => {
+                if (!settled && activeRes === null) {
+                    settleReject(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
+                }
             });
 
             req.on('timeout', () => {
