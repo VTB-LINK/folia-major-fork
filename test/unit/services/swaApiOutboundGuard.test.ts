@@ -2029,6 +2029,31 @@ describe('relayOpenAiTheme 与 relayGeminiTheme 端到端中继验证', () => {
         ].join('\n');
         expect(loggedText).not.toContain('sk-log-leak-999');
         expect(loggedText).not.toContain('10.20.30.40');
+
+        warnSpy.mockClear();
+        errorSpy.mockClear();
+        const { fetchImpl: invalidJsonFetch } = createMockGuardedFetch(lookupAll, () => ({
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({
+                choices: [{
+                    finish_reason: 'stop',
+                    message: { content: 'not-json-secret-payload-sk-parse-leak-777' },
+                }],
+            }),
+        }));
+        const invalidJsonRes = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: '海边的风',
+            apiKey: 'sk-test',
+            apiUrl: 'https://log-redact-parse.example.test/v1',
+        }), { fetchImpl: invalidJsonFetch });
+        expect(invalidJsonRes.status).toBe(500);
+        expect(JSON.parse(invalidJsonRes.body)).toEqual({ error: 'Invalid JSON response from AI' });
+        const parseLoggedText = [
+            ...warnSpy.mock.calls.flat().map(String),
+            ...errorSpy.mock.calls.flat().map(String),
+        ].join('\n');
+        expect(parseLoggedText).not.toContain('sk-parse-leak-777');
     });
 
     it('出站被拒绝或下游失败的匿名请求不写入能力缓存，且成功记录数受上限约束', async () => {

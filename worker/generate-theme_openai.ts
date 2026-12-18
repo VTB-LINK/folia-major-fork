@@ -390,7 +390,11 @@ export async function handleGenerateOpenAITheme(
         try {
             dualTheme = sanitizeDualTheme(JSON.parse(jsonStr));
         } catch (e) {
-            console.error('Failed to parse JSON from AI response:', jsonStr);
+            if (options?.redactErrorLogs) {
+                console.error('Failed to parse JSON from AI response');
+            } else {
+                console.error('Failed to parse JSON from AI response:', jsonStr);
+            }
             throw new Error('Invalid JSON response from AI');
         }
 
