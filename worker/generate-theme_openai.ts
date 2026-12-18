@@ -252,8 +252,8 @@ const extractResponseContentText = (message: { content?: unknown; refusal?: unkn
  * next. Any other failure is thrown as the provider's own error line.
  */
 const requestThemeContent = async (
-    { apiUrl, apiKey, model, adapterId, temperature, systemPrompt, sourcePrompt }:
-    { apiUrl: string; apiKey: string; model: string; adapterId: string; temperature: number; systemPrompt: string; sourcePrompt: string; },
+    { apiUrl, apiKey, model, adapterId, temperature, systemPrompt, sourcePrompt, fetchImpl }:
+    { apiUrl: string; apiKey: string; model: string; adapterId: string; temperature: number; systemPrompt: string; sourcePrompt: string; fetchImpl?: typeof fetch; },
 ) => {
     const adapter = getAiAdapter(adapterId)!;
     return runAttempts({
@@ -271,6 +271,7 @@ const requestThemeContent = async (
                 apiUrl,
                 provider: adapter.id,
                 rejectsFormat: adapter.rejectedParameter,
+                fetchImpl,
                 body: buildCompatibleBody(adapter, {
                     task: 'theme',
                     model,
@@ -322,7 +323,11 @@ const requestThemeContent = async (
     });
 };
 
-export async function handleGenerateOpenAITheme(request: Request, env: WorkerEnv) {
+export async function handleGenerateOpenAITheme(
+    request: Request,
+    env: WorkerEnv,
+    options?: { fetchImpl?: typeof fetch; },
+) {
     if (request.method !== 'POST') {
         return Response.json({ error: 'Method Not Allowed' }, { status: 405 });
     }
@@ -365,6 +370,7 @@ export async function handleGenerateOpenAITheme(request: Request, env: WorkerEnv
 
         const content = await requestThemeContent({
             apiUrl, apiKey, model, adapterId: connection.adapterId, temperature, systemPrompt, sourcePrompt,
+            fetchImpl: options?.fetchImpl,
         });
 
         // Attempt to parse JSON

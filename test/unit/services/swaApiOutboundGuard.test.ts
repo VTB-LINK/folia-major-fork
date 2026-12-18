@@ -2,7 +2,9 @@ import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import type https from 'node:https';
 import net, { type AddressInfo } from 'node:net';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { resetLearnedAttempts } from '../../../shared/ai/attemptRunner.mjs';
+import { resetOpenAICompatibleCapabilities } from '../../../shared/openAICompatibleRequest.mjs';
 import {
     OutboundBlockedError,
     createGuardedFetch,
@@ -11,7 +13,12 @@ import {
     type LookupAllFn,
     type LookupEntry,
 } from '../../../swa-api/src/outboundGuard';
-// 单元测试：验证 swa-api 出站地址校验、URL 预检与防重绑定 HTTP(S) 传输层。
+import {
+    MAX_BODY_BYTES,
+    relayGeminiTheme,
+    relayOpenAiTheme,
+} from '../../../swa-api/src/relay';
+// 单元测试：验证 swa-api 出站地址校验、URL 预检、防重绑定 HTTP(S) 传输层与中继端到端脱敏。
 
 const EXPECTED_BLOCKED_URL_ERROR = 'apiUrl must be a public http(s) endpoint (private/internal hosts blocked)';
 
@@ -1022,4 +1029,434 @@ describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () =
             });
         }
     }, 2000);
+});
+
+describe('relayOpenAiTheme 与 relayGeminiTheme 端到端中继验证', () => {
+    const validDualThemePayload = JSON.stringify({
+        light: {
+            name: '晨雾微光',
+            description: '戴上耳机的那一刻，微风拂过清晨的街道。',
+            backgroundColor: '#f5f2eb',
+            primaryColor: '#1f2937',
+            accentColor: '#2563eb',
+            secondaryColor: '#4b5563',
+            wordColors: [{ word: '晨雾', color: '#2563eb' }],
+            lyricsIcons: ['Sun'],
+        },
+        dark: {
+            name: '夜雨星辰',
+            description: '微醺的夏夜吹拂过一阵安静的海风。',
+            backgroundColor: '#111827',
+            primaryColor: '#f3f4f6',
+            accentColor: '#60a5fa',
+            secondaryColor: '#9ca3af',
+            wordColors: [{ word: '晨雾', color: '#60a5fa' }],
+            lyricsIcons: ['Moon'],
+        },
+    });
+
+    const createMockGuardedFetch = (
+        lookupAll: LookupAllFn,
+        onUpstreamRequest: (
+            options: https.RequestOptions,
+            requestBody: Buffer,
+        ) => { status: number; headers?: http.IncomingHttpHeaders; body?: string; statusMessage?: string },
+    ) => {
+        const sendMock = vi.fn((options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                const payload = onUpstreamRequest(options, Buffer.concat(req.writtenChunks));
+                const res = new FakeIncomingMessage(
+                    payload.status,
+                    payload.headers ?? { 'content-type': 'application/json' },
+                    payload.statusMessage ?? '',
+                );
+                onResponse(res as unknown as http.IncomingMessage);
+                if (!res.destroyed) {
+                    if (payload.body) {
+                        res.emit('data', Buffer.from(payload.body, 'utf8'));
+                    }
+                    res.complete = true;
+                    res.emit('end');
+                }
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const fetchImpl = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: sendMock as unknown as typeof http.request,
+                https: sendMock as unknown as typeof https.request,
+            },
+        });
+
+        return { fetchImpl, sendMock };
+    };
+
+    afterEach(() => {
+        resetOpenAICompatibleCapabilities();
+        resetLearnedAttempts();
+        vi.restoreAllMocks();
+    });
+
+    it('请求体超过 64KB UTF-8 字节上限时返回 413（含多字节中文字符边界）', async () => {
+        const fetchImpl = vi.fn();
+        const geminiHandler = vi.fn();
+
+        const oversizedAscii = JSON.stringify({
+            lyricsText: 'a'.repeat(MAX_BODY_BYTES),
+            apiKey: 'sk-test',
+        });
+        expect(Buffer.byteLength(oversizedAscii, 'utf8')).toBeGreaterThan(MAX_BODY_BYTES);
+
+        const multiBytePayload = JSON.stringify({
+            lyricsText: '乐'.repeat(22000),
+            apiKey: 'sk-test',
+        });
+        expect(multiBytePayload.length).toBeLessThan(MAX_BODY_BYTES);
+        expect(Buffer.byteLength(multiBytePayload, 'utf8')).toBeGreaterThan(MAX_BODY_BYTES);
+
+        for (const payload of [oversizedAscii, multiBytePayload]) {
+            const openAiRes = await relayOpenAiTheme(payload, {
+                fetchImpl: fetchImpl as unknown as typeof fetch,
+            });
+            expect(openAiRes.status).toBe(413);
+            expect(JSON.parse(openAiRes.body)).toEqual({ error: 'Request body too large' });
+
+            const geminiRes = await relayGeminiTheme(payload, geminiHandler);
+            expect(geminiRes.status).toBe(413);
+            expect(JSON.parse(geminiRes.body)).toEqual({ error: 'Request body too large' });
+        }
+
+        expect(fetchImpl).not.toHaveBeenCalled();
+        expect(geminiHandler).not.toHaveBeenCalled();
+    });
+
+    it.each<[string, unknown]>([
+        ['私网 IPv4', 'http://127.0.0.1/v1'],
+        ['云元数据地址', 'http://169.254.169.254/latest/meta-data/'],
+        ['IPv6 映射地址', 'http://[::ffff:169.254.169.254]/v1'],
+        ['尾点 localhost.', 'http://localhost./v1'],
+        ['保留后缀 .internal', 'http://metadata.google.internal/v1'],
+        ['带凭据 URL', 'https://user:pass@api.example.com/v1'],
+        ['数组类型 apiUrl', ['https://api.example.com/v1']],
+        ['数字类型 apiUrl', 12345],
+        ['对象类型 apiUrl', { href: 'https://api.example.com/v1' }],
+        ['布尔类型 apiUrl', true],
+    ])('入口直接拒绝非法 apiUrl（%s）且不调用 fetchImpl', async (_label, apiUrl) => {
+        const fetchImpl = vi.fn();
+        const result = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: 'la la la',
+            apiKey: 'sk-test',
+            apiUrl,
+        }), { fetchImpl: fetchImpl as unknown as typeof fetch });
+
+        expect(result.status).toBe(400);
+        expect(JSON.parse(result.body)).toEqual({ error: EXPECTED_BLOCKED_URL_ERROR });
+        expect(fetchImpl).not.toHaveBeenCalled();
+    });
+
+    it.each([
+        'null',
+        '[]',
+        '123',
+        '"plain-string"',
+        '{bad-json',
+        '',
+    ])('JSON body 为 %j 时不抛未捕获异常并按空对象安全处理', async (rawBody) => {
+        const fetchImpl = vi.fn();
+        const openAiResult = await relayOpenAiTheme(rawBody, {
+            fetchImpl: fetchImpl as unknown as typeof fetch,
+        });
+        expect(openAiResult.status).toBe(400);
+        expect(JSON.parse(openAiResult.body)).toEqual({ error: 'Missing lyricsText' });
+        expect(fetchImpl).not.toHaveBeenCalled();
+
+        const geminiResult = await relayGeminiTheme(rawBody);
+        expect(geminiResult.status).toBe(400);
+        expect(JSON.parse(geminiResult.body)).toEqual({ error: 'Missing lyricsText' });
+    });
+
+    it.each<[string, LookupEntry[]]>([
+        ['IPv6 映射云元数据地址', [{ address: '::ffff:169.254.169.254', family: 6 }]],
+        ['链路本地 IPv6 地址', [{ address: 'fe80::1', family: 6 }]],
+        ['私网 IPv4 地址', [{ address: '10.0.0.8', family: 4 }]],
+        ['公网与私网混合记录', [
+            { address: '93.184.216.34', family: 4 },
+            { address: '10.0.0.8', family: 4 },
+        ]],
+    ])('DNS 解析命中 %s 时返回 400、不发起连接且不泄露内部信息', async (_label, records) => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const lookupAll = vi.fn<LookupAllFn>(async () => records);
+        const { fetchImpl, sendMock } = createMockGuardedFetch(lookupAll, () => ({
+            status: 200,
+            body: '{}',
+        }));
+
+        const result = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: 'la la la',
+            apiKey: 'sk-test',
+            apiUrl: 'https://custom-dns.example.test/v1',
+        }), { fetchImpl });
+
+        expect(result.status).toBe(400);
+        expect(JSON.parse(result.body)).toEqual({ error: EXPECTED_BLOCKED_URL_ERROR });
+        expect(result.body).not.toContain('169.254.169.254');
+        expect(result.body).not.toContain('fe80::1');
+        expect(result.body).not.toContain('10.0.0.8');
+        expect(lookupAll).toHaveBeenCalledTimes(1);
+        expect(sendMock).not.toHaveBeenCalled();
+    });
+
+    it('下游返回 302 重定向至内网地址时返回 502 且不跟随重定向', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const { fetchImpl, sendMock } = createMockGuardedFetch(lookupAll, () => ({
+            status: 302,
+            headers: { location: 'http://169.254.169.254/' },
+            body: 'redirecting to metadata',
+        }));
+
+        const result = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: 'la la la',
+            apiKey: 'sk-test',
+            apiUrl: 'https://redirect.example.test/v1',
+        }), { fetchImpl });
+
+        expect(result.status).toBe(502);
+        expect(JSON.parse(result.body)).toEqual({ error: 'Upstream redirects are not allowed' });
+        expect(result.body).not.toContain('169.254.169.254');
+        expect(sendMock).toHaveBeenCalledTimes(1);
+    });
+
+    it.each<[number, string, string]>([
+        [500, '<html>\n<body>Secret Internal Admin Token: sk-internal-123</body>\n</html>', 'text/html'],
+        [404, JSON.stringify({ error: { message: 'internal stack trace at 10.0.0.5' } }), 'application/json'],
+    ])('下游返回 %i 含敏感正文时出口仅保留脱敏状态码消息', async (status, upstreamBody, contentType) => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const { fetchImpl } = createMockGuardedFetch(lookupAll, () => ({
+            status,
+            headers: { 'content-type': contentType },
+            body: upstreamBody,
+        }));
+
+        const result = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: 'la la la',
+            apiKey: 'sk-test',
+            apiUrl: 'https://sensitive-err.example.test/v1',
+        }), { fetchImpl });
+
+        expect(result.status).toBe(500);
+        expect(JSON.parse(result.body)).toEqual({ error: `OpenAI compatible API error (${status})` });
+        expect(result.body).not.toContain('Secret Internal');
+        expect(result.body).not.toContain('sk-internal-123');
+        expect(result.body).not.toContain('10.0.0.5');
+    });
+
+    it('模型 refusal 携带敏感下游文本时脱敏为 Model refused request', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const { fetchImpl } = createMockGuardedFetch(lookupAll, () => ({
+            status: 200,
+            body: JSON.stringify({
+                choices: [{
+                    finish_reason: 'stop',
+                    message: { refusal: 'secret-policy-dump sk-internal-123\nline2' },
+                }],
+            }),
+        }));
+
+        const result = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: 'la la la',
+            apiKey: 'sk-test',
+            apiUrl: 'https://refusal.example.test/v1',
+        }), { fetchImpl });
+
+        expect(result.status).toBe(500);
+        expect(JSON.parse(result.body)).toEqual({ error: 'Model refused request' });
+        expect(result.body).not.toContain('secret-policy-dump');
+        expect(result.body).not.toContain('sk-internal-123');
+    });
+
+    it('下游 200 返回非 JSON HTML 正文时不回显解析片段而降级为 Internal Server Error', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const { fetchImpl } = createMockGuardedFetch(lookupAll, () => ({
+            status: 200,
+            headers: { 'content-type': 'text/html' },
+            body: '<html>Secret Internal Portal</html>',
+        }));
+
+        const result = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: 'la la la',
+            apiKey: 'sk-test',
+            apiUrl: 'https://html-200.example.test/v1',
+        }), { fetchImpl });
+
+        expect(result.status).toBe(500);
+        expect(JSON.parse(result.body)).toEqual({ error: 'Internal Server Error' });
+        expect(result.body).not.toContain('Secret Internal');
+    });
+
+    it('保持已知安全契约错误与受保护网络错误文案不变', async () => {
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const unusedFetch = vi.fn();
+
+        const missingLyrics = await relayOpenAiTheme(JSON.stringify({
+            apiKey: 'sk-test',
+        }), { fetchImpl: unusedFetch as unknown as typeof fetch });
+        expect(missingLyrics.status).toBe(400);
+        expect(JSON.parse(missingLyrics.body)).toEqual({ error: 'Missing lyricsText' });
+
+        const missingKey = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: 'la la la',
+        }), { fetchImpl: unusedFetch as unknown as typeof fetch });
+        expect(missingKey.status).toBe(500);
+        expect(JSON.parse(missingKey.body)).toEqual({ error: 'Server configuration error' });
+
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const invalidAiJson = createMockGuardedFetch(lookupAll, () => ({
+            status: 200,
+            body: JSON.stringify({
+                choices: [{ finish_reason: 'stop', message: { content: 'not valid json {{{' } }],
+            }),
+        }));
+        const invalidJsonRes = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: 'la la la',
+            apiKey: 'sk-test',
+            apiUrl: 'https://invalid-json.example.test/v1',
+        }), { fetchImpl: invalidAiJson.fetchImpl });
+        expect(invalidJsonRes.status).toBe(500);
+        expect(JSON.parse(invalidJsonRes.body)).toEqual({ error: 'Invalid JSON response from AI' });
+
+        const emptyChoices = createMockGuardedFetch(lookupAll, () => ({
+            status: 200,
+            body: JSON.stringify({ choices: [] }),
+        }));
+        const emptyRes = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: 'la la la',
+            apiKey: 'sk-test',
+            apiUrl: 'https://empty-choices.example.test/v1',
+        }), { fetchImpl: emptyChoices.fetchImpl });
+        expect(emptyRes.status).toBe(500);
+        expect(JSON.parse(emptyRes.body)).toEqual({ error: 'Failed to generate theme JSON' });
+
+        const exhausted = createMockGuardedFetch(lookupAll, () => ({
+            status: 200,
+            body: JSON.stringify({
+                choices: [{ finish_reason: 'length', message: { content: '' } }],
+                usage: { completion_tokens_details: { reasoning_tokens: 8192 } },
+            }),
+        }));
+        const exhaustedRes = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: 'la la la',
+            apiKey: 'sk-test',
+            apiModel: 'custom-reasoner',
+            apiUrl: 'https://exhausted.example.test/v1',
+        }), { fetchImpl: exhausted.fetchImpl });
+        expect(exhaustedRes.status).toBe(500);
+        expect(JSON.parse(exhaustedRes.body)).toEqual({
+            error: 'Model "custom-reasoner" used its entire output budget on reasoning and returned no theme.',
+        });
+
+        const failingRequest = vi.fn(() => {
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                req.emit('error', Object.assign(new Error('connect ECONNREFUSED 10.0.0.9:443'), { code: 'ECONNREFUSED' }));
+            });
+            return req as unknown as http.ClientRequest;
+        });
+        const guardedNetworkErr = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: failingRequest as unknown as typeof http.request,
+                https: failingRequest as unknown as typeof https.request,
+            },
+        });
+        const netErrRes = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: 'la la la',
+            apiKey: 'sk-test',
+            apiUrl: 'https://neterr.example.test/v1',
+        }), { fetchImpl: guardedNetworkErr });
+        expect(netErrRes.status).toBe(500);
+        expect(JSON.parse(netErrRes.body)).toEqual({ error: 'Upstream request failed' });
+        expect(netErrRes.body).not.toContain('10.0.0.9');
+    });
+
+    it('公网兼容端点首次 400 拒绝 response_format 时正常降级重试并返回 200 主题', async () => {
+        vi.spyOn(console, 'info').mockImplementation(() => {});
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const sentBodies: Array<Record<string, unknown>> = [];
+
+        const { fetchImpl, sendMock } = createMockGuardedFetch(lookupAll, (_options, requestBody) => {
+            const parsed = JSON.parse(requestBody.toString('utf8')) as Record<string, unknown>;
+            sentBodies.push(parsed);
+            if (parsed.response_format !== undefined) {
+                return {
+                    status: 400,
+                    body: JSON.stringify({
+                        error: {
+                            message: 'Unsupported parameter: response_format',
+                            param: 'response_format',
+                            code: 'unsupported_parameter',
+                        },
+                    }),
+                };
+            }
+            return {
+                status: 200,
+                body: JSON.stringify({
+                    choices: [{
+                        finish_reason: 'stop',
+                        message: { content: validDualThemePayload },
+                    }],
+                }),
+            };
+        });
+
+        const result = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: '晨雾微光中的歌',
+            apiKey: 'sk-test',
+            apiUrl: 'https://compat.example.test/v1',
+        }), { fetchImpl });
+
+        expect(result.status).toBe(200);
+        expect(sendMock).toHaveBeenCalledTimes(2);
+        expect(sentBodies.map((body) => body.response_format !== undefined)).toEqual([true, false]);
+
+        const theme = JSON.parse(result.body) as {
+            light: { name: string; provider: string; fontStyle: string };
+            dark: { name: string; provider: string; fontStyle: string };
+        };
+        expect(theme.light.name).toBe('晨雾微光');
+        expect(theme.light.provider).toBe('OpenAI Compatible');
+        expect(theme.dark.name).toBe('夜雨星辰');
+        expect(theme.dark.provider).toBe('OpenAI Compatible');
+    });
+
+    it('relayGeminiTheme 透传 GEMINI_API_KEY 到自定义 handler 并返回响应', async () => {
+        const captured: { method?: string; body?: unknown; env?: Record<string, string | undefined> } = {};
+        const customHandler = vi.fn(async (req: Request, env: Record<string, string | undefined>) => {
+            captured.method = req.method;
+            captured.body = await req.json();
+            captured.env = env;
+            return Response.json({ light: { name: '晴空' }, dark: { name: '夜空' } }, { status: 200 });
+        });
+
+        const result = await relayGeminiTheme(JSON.stringify({
+            lyricsText: '夏风与星海',
+            apiKey: 'gemini-user-key',
+        }), customHandler);
+
+        expect(customHandler).toHaveBeenCalledTimes(1);
+        expect(captured.method).toBe('POST');
+        expect(captured.body).toEqual({ lyricsText: '夏风与星海', apiKey: 'gemini-user-key' });
+        expect(captured.env).toEqual({ GEMINI_API_KEY: 'gemini-user-key' });
+        expect(result.status).toBe(200);
+        expect(result.headers['content-type']).toContain('application/json');
+        expect(JSON.parse(result.body)).toEqual({ light: { name: '晴空' }, dark: { name: '夜空' } });
+    });
 });
