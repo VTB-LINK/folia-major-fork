@@ -2,6 +2,7 @@ import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
+import zlib from 'node:zlib';
 // 出站目标地址校验与防 DNS 重绑定 HTTP(S) 传输层，不依赖运行时框架。
 
 export type LookupEntry = { address: string; family: 4 | 6 };
@@ -504,8 +505,56 @@ function toSafeNetworkError(error: unknown, signal: AbortSignal | undefined): Er
     return new Error(UPSTREAM_REQUEST_FAILED_ERROR);
 }
 
+type SupportedContentEncoding = 'gzip' | 'deflate' | 'br';
+type DecoderStream = zlib.Gunzip | zlib.Inflate | zlib.BrotliDecompress;
+
+const MAX_CONTENT_ENCODING_LAYERS = 3;
+
 function isNullBodyStatus(status: number): boolean {
     return status === 204 || status === 205 || status === 304;
+}
+
+// 解析逗号分隔的 Content-Encoding 编码链（支持 gzip/x-gzip/deflate/br，忽略 identity，最多 3 层）。
+function parseContentEncodings(
+    rawHeader: string | string[] | undefined,
+): { ok: true; encodings: SupportedContentEncoding[] } | { ok: false } {
+    if (rawHeader === undefined) {
+        return { ok: true, encodings: [] };
+    }
+    const values = Array.isArray(rawHeader) ? rawHeader : [rawHeader];
+    const encodings: SupportedContentEncoding[] = [];
+    for (const value of values) {
+        for (const part of value.split(',')) {
+            const token = part.trim().toLowerCase();
+            if (!token || token === 'identity') {
+                continue;
+            }
+            if (token === 'gzip' || token === 'x-gzip') {
+                encodings.push('gzip');
+            } else if (token === 'deflate') {
+                encodings.push('deflate');
+            } else if (token === 'br') {
+                encodings.push('br');
+            } else {
+                return { ok: false };
+            }
+            if (encodings.length > MAX_CONTENT_ENCODING_LAYERS) {
+                return { ok: false };
+            }
+        }
+    }
+    return { ok: true, encodings };
+}
+
+function createDecoderStream(encoding: SupportedContentEncoding): DecoderStream {
+    switch (encoding) {
+        case 'gzip':
+            return zlib.createGunzip();
+        case 'deflate':
+            return zlib.createInflate();
+        case 'br':
+            return zlib.createBrotliDecompress();
+    }
 }
 
 function toWebHeaders(rawHeaders: http.IncomingHttpHeaders): Headers {
@@ -647,9 +696,16 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
             let settled = false;
             let activeReq: http.ClientRequest | null = null;
             let activeRes: http.IncomingMessage | null = null;
+            let activeDecoders: DecoderStream[] = [];
 
-            const onAbort = () => {
-                settleReject(createAbortError(signal?.reason));
+            const destroyAllStreams = () => {
+                const decoders = activeDecoders;
+                activeDecoders = [];
+                for (const decoder of decoders) {
+                    if (!decoder.destroyed) {
+                        decoder.destroy();
+                    }
+                }
                 activeRes?.destroy();
                 activeReq?.destroy();
             };
@@ -674,88 +730,209 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
                 reject(error);
             };
 
+            const failAndDestroy = (error: Error) => {
+                settleReject(error);
+                destroyAllStreams();
+            };
+
+            const onAbort = () => {
+                failAndDestroy(createAbortError(signal?.reason));
+            };
+
             let req: http.ClientRequest;
             try {
                 req = sendRequest(requestOptions, (res) => {
                     activeRes = res;
                     res.on('error', (error) => {
-                        settleReject(toSafeNetworkError(error, signal));
+                        failAndDestroy(toSafeNetworkError(error, signal));
                     });
 
                     const status = res.statusCode ?? 0;
                     if (status >= 300 && status < 400 && (status !== 304 || res.headers.location !== undefined)) {
-                        settleReject(new OutboundBlockedError('redirect_blocked', REDIRECT_BLOCKED_ERROR));
-                        res.destroy();
-                        activeReq?.destroy();
+                        failAndDestroy(new OutboundBlockedError('redirect_blocked', REDIRECT_BLOCKED_ERROR));
                         return;
                     }
                     if (status < 200 || status > 599) {
-                        settleReject(new Error('Upstream returned an invalid HTTP response'));
-                        res.destroy();
-                        activeReq?.destroy();
+                        failAndDestroy(new Error('Upstream returned an invalid HTTP response'));
                         return;
                     }
 
-                    // RFC 9110 允许 304 与 HEAD 响应在无正文时携带表示原 200 大小的 Content-Length；仅对有正文响应做头部预拒，流式上限仍兜底。
-                    if (!isNullBodyStatus(status) && method !== 'HEAD') {
+                    const hasBody = !isNullBodyStatus(status) && method !== 'HEAD';
+                    let encodings: SupportedContentEncoding[] = [];
+
+                    // RFC 9110 允许 304 与 HEAD 响应在无正文时携带表示原 200 大小的 Content-Length；仅对有正文响应做头部预拒与编码校验，流式上限仍兜底。
+                    if (hasBody) {
                         const contentLengthHeader = res.headers['content-length'];
                         if (typeof contentLengthHeader === 'string') {
                             const declaredLength = Number(contentLengthHeader);
                             if (Number.isFinite(declaredLength) && declaredLength > maxResponseBytes) {
-                                settleReject(new Error(RESPONSE_TOO_LARGE_ERROR));
-                                res.destroy();
-                                activeReq?.destroy();
+                                failAndDestroy(new Error(RESPONSE_TOO_LARGE_ERROR));
                                 return;
                             }
                         }
+
+                        const parsedEncodings = parseContentEncodings(res.headers['content-encoding']);
+                        if (!parsedEncodings.ok) {
+                            failAndDestroy(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
+                            return;
+                        }
+                        encodings = parsedEncodings.encodings;
                     }
 
                     const chunks: Buffer[] = [];
-                    let totalBytes = 0;
+                    let rawBytes = 0;
+                    let decodedBytes = 0;
 
-                    res.on('data', (chunk: Buffer | string) => {
-                        if (settled) return;
-                        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-                        totalBytes += buf.byteLength;
-                        if (totalBytes > maxResponseBytes) {
-                            settleReject(new Error(RESPONSE_TOO_LARGE_ERROR));
-                            res.destroy();
-                            activeReq?.destroy();
-                            return;
-                        }
-                        chunks.push(buf);
-                    });
-
-                    res.on('end', () => {
-                        if (settled) return;
+                    const finishResponse = (bodyChunks: Buffer[], totalLength: number, decompressed: boolean) => {
                         try {
                             const headers = toWebHeaders(res.headers);
+                            if (decompressed) {
+                                headers.delete('content-encoding');
+                                headers.delete('content-length');
+                            }
                             const statusText = res.statusMessage ?? '';
                             if (isNullBodyStatus(status)) {
                                 settleResolve(new Response(null, { status, statusText, headers }));
                                 return;
                             }
-                            const merged = Buffer.concat(chunks, totalBytes);
+                            const merged = Buffer.concat(bodyChunks, totalLength);
                             const copy = new Uint8Array(merged.byteLength);
                             copy.set(merged);
                             settleResolve(new Response(copy, { status, statusText, headers }));
                         } catch {
-                            settleReject(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
+                            failAndDestroy(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
+                        }
+                    };
+
+                    // 懒创建逆序解压流链，每层输出均受 maxResponseBytes 限制以防嵌套或高压缩比炸弹。
+                    const ensureDecoderPipeline = (): DecoderStream => {
+                        if (activeDecoders.length > 0) {
+                            return activeDecoders[0];
+                        }
+                        const decoders: DecoderStream[] = [];
+                        for (let i = encodings.length - 1; i >= 0; i -= 1) {
+                            decoders.push(createDecoderStream(encodings[i]));
+                        }
+                        activeDecoders = decoders;
+
+                        for (let i = 0; i < decoders.length; i += 1) {
+                            const decoder = decoders[i];
+                            decoder.on('error', () => {
+                                chunks.length = 0;
+                                failAndDestroy(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
+                            });
+                            if (i < decoders.length - 1) {
+                                let stageBytes = 0;
+                                decoder.on('data', (stageChunk: Buffer | string) => {
+                                    if (settled) return;
+                                    const stageBuf = Buffer.isBuffer(stageChunk) ? stageChunk : Buffer.from(stageChunk);
+                                    stageBytes += stageBuf.byteLength;
+                                    if (stageBytes > maxResponseBytes) {
+                                        chunks.length = 0;
+                                        failAndDestroy(new Error(RESPONSE_TOO_LARGE_ERROR));
+                                    }
+                                });
+                                decoder.pipe(decoders[i + 1]);
+                            }
+                        }
+
+                        const tailDecoder = decoders[decoders.length - 1];
+                        tailDecoder.on('data', (outChunk: Buffer | string) => {
+                            if (settled) return;
+                            const outBuf = Buffer.isBuffer(outChunk) ? outChunk : Buffer.from(outChunk);
+                            decodedBytes += outBuf.byteLength;
+                            if (decodedBytes > maxResponseBytes) {
+                                chunks.length = 0;
+                                failAndDestroy(new Error(RESPONSE_TOO_LARGE_ERROR));
+                                return;
+                            }
+                            chunks.push(outBuf);
+                        });
+                        tailDecoder.on('end', () => {
+                            if (settled) return;
+                            finishResponse(chunks, decodedBytes, true);
+                        });
+                        tailDecoder.on('close', () => {
+                            if (!settled) {
+                                chunks.length = 0;
+                                failAndDestroy(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
+                            }
+                        });
+
+                        return decoders[0];
+                    };
+
+                    res.on('data', (chunk: Buffer | string) => {
+                        if (settled) return;
+                        const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+                        rawBytes += buf.byteLength;
+                        if (rawBytes > maxResponseBytes) {
+                            chunks.length = 0;
+                            failAndDestroy(new Error(RESPONSE_TOO_LARGE_ERROR));
+                            return;
+                        }
+                        if (buf.byteLength === 0) {
+                            return;
+                        }
+                        if (encodings.length === 0) {
+                            chunks.push(buf);
+                            return;
+                        }
+                        try {
+                            const entryDecoder = ensureDecoderPipeline();
+                            if (settled || entryDecoder.destroyed) {
+                                return;
+                            }
+                            const canContinue = entryDecoder.write(buf);
+                            if (!canContinue && !settled && typeof res.pause === 'function') {
+                                res.pause();
+                                entryDecoder.once('drain', () => {
+                                    if (!settled && !res.destroyed && typeof res.resume === 'function') {
+                                        res.resume();
+                                    }
+                                });
+                            }
+                        } catch {
+                            chunks.length = 0;
+                            failAndDestroy(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
+                        }
+                    });
+
+                    res.on('end', () => {
+                        if (settled) return;
+                        if (encodings.length === 0) {
+                            finishResponse(chunks, rawBytes, false);
+                            return;
+                        }
+                        if (activeDecoders.length === 0) {
+                            finishResponse([], 0, true);
+                            return;
+                        }
+                        try {
+                            const entryDecoder = activeDecoders[0];
+                            if (!entryDecoder.destroyed) {
+                                entryDecoder.end();
+                            }
+                        } catch {
+                            chunks.length = 0;
+                            failAndDestroy(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
                         }
                     });
 
                     res.on('aborted', () => {
-                        settleReject(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
+                        chunks.length = 0;
+                        failAndDestroy(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
                     });
 
                     res.on('close', () => {
                         if (!settled && !res.complete) {
-                            settleReject(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
+                            chunks.length = 0;
+                            failAndDestroy(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
                         }
                     });
                 });
             } catch (error) {
-                settleReject(toSafeNetworkError(error, signal));
+                failAndDestroy(toSafeNetworkError(error, signal));
                 return;
             }
 
@@ -770,28 +947,26 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
             }
 
             req.on('error', (error) => {
-                settleReject(toSafeNetworkError(error, signal));
+                failAndDestroy(toSafeNetworkError(error, signal));
             });
 
             req.on('upgrade', (res, socket) => {
                 settleReject(new Error('Upstream returned an invalid HTTP response'));
                 res.destroy();
                 socket.destroy();
-                req.destroy();
+                destroyAllStreams();
             });
 
             req.on('close', () => {
                 if (!settled && activeRes === null) {
-                    settleReject(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
+                    failAndDestroy(new Error(UPSTREAM_REQUEST_FAILED_ERROR));
                 }
             });
 
             req.on('timeout', () => {
                 const err = new Error(UPSTREAM_REQUEST_TIMEOUT_ERROR);
                 err.name = 'TimeoutError';
-                settleReject(err);
-                activeRes?.destroy();
-                req.destroy();
+                failAndDestroy(err);
             });
 
             try {
@@ -801,7 +976,7 @@ export function createGuardedFetch(options?: GuardedFetchOptions): typeof fetch 
                     req.end();
                 }
             } catch (error) {
-                settleReject(toSafeNetworkError(error, signal));
+                failAndDestroy(toSafeNetworkError(error, signal));
             }
         });
     };

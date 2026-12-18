@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import type https from 'node:https';
 import net, { type AddressInfo } from 'node:net';
+import zlib from 'node:zlib';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { resetLearnedAttempts } from '../../../shared/ai/attemptRunner.mjs';
 import { resetOpenAICompatibleCapabilities } from '../../../shared/openAICompatibleRequest.mjs';
@@ -784,6 +785,200 @@ describe('createGuardedFetch', () => {
 
         await expect(guardedFetch('https://api.example.com/v1')).rejects.toThrow('Upstream request failed');
     }, 1500);
+
+    it.each<[string, string, Buffer]>([
+        ['gzip', 'gzip', zlib.gzipSync(Buffer.from('{"ok":"gzip"}', 'utf8'))],
+        ['x-gzip', 'x-gzip', zlib.gzipSync(Buffer.from('{"ok":"x-gzip"}', 'utf8'))],
+        ['deflate', 'deflate', zlib.deflateSync(Buffer.from('{"ok":"deflate"}', 'utf8'))],
+        ['br', 'br', zlib.brotliCompressSync(Buffer.from('{"ok":"br"}', 'utf8'))],
+        ['多层编码 gzip, br', 'gzip, br', zlib.brotliCompressSync(zlib.gzipSync(Buffer.from('{"ok":"multi"}', 'utf8')))],
+    ])('自动解压 %s 响应并移除 content-encoding 与 content-length 头', async (_label, encodingHeader, encodedBody) => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const httpsRequest = vi.fn((_options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(200, {
+                    'content-type': 'application/json',
+                    'content-encoding': encodingHeader,
+                    'content-length': String(encodedBody.byteLength),
+                    'x-trace': 'kept',
+                });
+                onResponse(res as unknown as http.IncomingMessage);
+                res.emit('data', encodedBody);
+                res.complete = true;
+                res.emit('end');
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const response = await guardedFetch('https://api.example.com/v1');
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-encoding')).toBeNull();
+        expect(response.headers.get('content-length')).toBeNull();
+        expect(response.headers.get('content-type')).toBe('application/json');
+        expect(response.headers.get('x-trace')).toBe('kept');
+        expect(await response.json()).toEqual({ ok: expect.any(String) });
+    });
+
+    it('Content-Encoding 为 identity 时透传正文，空体带 gzip 时返回空响应且不报错', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const responses: Array<{ headers: http.IncomingHttpHeaders; body?: Buffer }> = [
+            { headers: { 'content-type': 'application/json', 'content-encoding': 'identity' }, body: Buffer.from('{"plain":1}') },
+            { headers: { 'content-type': 'application/json', 'content-encoding': 'gzip', 'content-length': '0' } },
+        ];
+        let callIndex = 0;
+
+        const httpsRequest = vi.fn((_options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const current = responses[callIndex];
+            callIndex += 1;
+            const req = new FakeClientRequest();
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(200, current.headers);
+                onResponse(res as unknown as http.IncomingMessage);
+                if (current.body) {
+                    res.emit('data', current.body);
+                }
+                res.complete = true;
+                res.emit('end');
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const identityRes = await guardedFetch('https://api.example.com/v1');
+        expect(identityRes.status).toBe(200);
+        expect(await identityRes.json()).toEqual({ plain: 1 });
+
+        const emptyGzipRes = await guardedFetch('https://api.example.com/v1');
+        expect(emptyGzipRes.status).toBe(200);
+        expect(emptyGzipRes.headers.get('content-encoding')).toBeNull();
+        expect(emptyGzipRes.headers.get('content-length')).toBeNull();
+        expect(await emptyGzipRes.text()).toBe('');
+    });
+
+    it('gzip 压缩炸弹在解压后超过 maxResponseBytes 时立即拒绝并销毁响应流', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const compressedBomb = zlib.gzipSync(Buffer.alloc(64 * 1024, 0x61));
+        expect(compressedBomb.byteLength).toBeLessThan(1024);
+
+        let observedRes: FakeIncomingMessage | undefined;
+        let observedReq: FakeClientRequest | undefined;
+        const httpsRequest = vi.fn((_options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const req = new FakeClientRequest();
+            observedReq = req;
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(200, {
+                    'content-type': 'application/json',
+                    'content-encoding': 'gzip',
+                    'content-length': String(compressedBomb.byteLength),
+                });
+                observedRes = res;
+                onResponse(res as unknown as http.IncomingMessage);
+                res.emit('data', compressedBomb);
+                res.complete = true;
+                res.emit('end');
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            maxResponseBytes: 1024,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        await expect(guardedFetch('https://api.example.com/v1')).rejects.toThrow('Upstream response exceeded size limit');
+        expect(observedRes?.destroyed).toBe(true);
+        expect(observedReq?.destroyed).toBe(true);
+    });
+
+    it('损坏的 gzip 正文拒绝为 Upstream request failed 且不抛出未捕获异常', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        let observedRes: FakeIncomingMessage | undefined;
+        let observedReq: FakeClientRequest | undefined;
+        const httpsRequest = vi.fn((_options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const req = new FakeClientRequest();
+            observedReq = req;
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(200, {
+                    'content-type': 'application/json',
+                    'content-encoding': 'gzip',
+                });
+                observedRes = res;
+                onResponse(res as unknown as http.IncomingMessage);
+                res.emit('data', Buffer.from('not-valid-gzip-stream', 'utf8'));
+                res.complete = true;
+                res.emit('end');
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        const error = await guardedFetch('https://api.example.com/v1').catch((err: unknown) => err) as Error;
+        expect(error).toBeInstanceOf(Error);
+        expect(error.message).toBe('Upstream request failed');
+        expect(observedRes?.destroyed).toBe(true);
+        expect(observedReq?.destroyed).toBe(true);
+    });
+
+    it.each([
+        ['不受支持的编码 zstd', 'zstd'],
+        ['超过 3 层的嵌套编码', 'gzip, gzip, gzip, gzip'],
+    ])('拒绝 %s 并销毁流', async (_label, encodingHeader) => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        let observedRes: FakeIncomingMessage | undefined;
+        let observedReq: FakeClientRequest | undefined;
+        const httpsRequest = vi.fn((_options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
+            const req = new FakeClientRequest();
+            observedReq = req;
+            queueMicrotask(() => {
+                const res = new FakeIncomingMessage(200, {
+                    'content-type': 'application/json',
+                    'content-encoding': encodingHeader,
+                });
+                observedRes = res;
+                onResponse(res as unknown as http.IncomingMessage);
+            });
+            return req as unknown as http.ClientRequest;
+        });
+
+        const guardedFetch = createGuardedFetch({
+            lookupAll,
+            requestImpl: {
+                http: vi.fn() as unknown as typeof http.request,
+                https: httpsRequest as unknown as typeof https.request,
+            },
+        });
+
+        await expect(guardedFetch('https://api.example.com/v1')).rejects.toThrow('Upstream request failed');
+        expect(observedRes?.destroyed).toBe(true);
+        expect(observedReq?.destroyed).toBe(true);
+    });
 });
 
 describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () => {
@@ -804,6 +999,65 @@ describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () =
                         body: Buffer.concat(chunks).toString('utf8'),
                     }));
                 });
+                return;
+            }
+            if (req.url === '/gzip') {
+                const body = zlib.gzipSync(Buffer.from(JSON.stringify({ codec: 'gzip' }), 'utf8'));
+                res.writeHead(200, {
+                    'content-type': 'application/json',
+                    'content-encoding': 'gzip',
+                    'content-length': String(body.byteLength),
+                });
+                res.end(body);
+                return;
+            }
+            if (req.url === '/deflate') {
+                const body = zlib.deflateSync(Buffer.from(JSON.stringify({ codec: 'deflate' }), 'utf8'));
+                res.writeHead(200, {
+                    'content-type': 'application/json',
+                    'content-encoding': 'deflate',
+                    'content-length': String(body.byteLength),
+                });
+                res.end(body);
+                return;
+            }
+            if (req.url === '/br') {
+                const body = zlib.brotliCompressSync(Buffer.from(JSON.stringify({ codec: 'br' }), 'utf8'));
+                res.writeHead(200, {
+                    'content-type': 'application/json',
+                    'content-encoding': 'br',
+                    'content-length': String(body.byteLength),
+                });
+                res.end(body);
+                return;
+            }
+            if (req.url === '/gzip-bomb') {
+                const body = zlib.gzipSync(Buffer.alloc(32 * 1024, 0x7a));
+                res.writeHead(200, {
+                    'content-type': 'application/json',
+                    'content-encoding': 'gzip',
+                    'content-length': String(body.byteLength),
+                });
+                res.end(body);
+                return;
+            }
+            if (req.url === '/gzip-corrupt') {
+                const body = Buffer.from('corrupt-gzip-payload', 'utf8');
+                res.writeHead(200, {
+                    'content-type': 'application/json',
+                    'content-encoding': 'gzip',
+                    'content-length': String(body.byteLength),
+                });
+                res.end(body);
+                return;
+            }
+            if (req.url === '/gzip-empty') {
+                res.writeHead(200, {
+                    'content-type': 'application/json',
+                    'content-encoding': 'gzip',
+                    'content-length': '0',
+                });
+                res.end();
                 return;
             }
             if (req.url === '/redirect') {
@@ -1029,6 +1283,38 @@ describe('createGuardedFetch 真实 node:http 本地服务器集成验证', () =
             });
         }
     }, 2000);
+
+    it.each([
+        ['gzip', '/gzip'],
+        ['deflate', '/deflate'],
+        ['br', '/br'],
+    ])('真实 HTTP 上游返回 %s 压缩 JSON 时透明解压并移除压缩相关头', async (codec, path) => {
+        requestCount = 0;
+        const { guardedFetch } = createLocalBridgedFetch(4096);
+
+        const response = await guardedFetch(`http://api.example.test${path}`);
+        expect(response.status).toBe(200);
+        expect(response.headers.get('content-encoding')).toBeNull();
+        expect(response.headers.get('content-length')).toBeNull();
+        expect(response.headers.get('content-type')).toBe('application/json');
+        expect(await response.json()).toEqual({ codec });
+        expect(requestCount).toBe(1);
+    });
+
+    it('真实 HTTP 上游返回 gzip 压缩炸弹、损坏流与 0 字节空流时行为正确', async () => {
+        requestCount = 0;
+        const { guardedFetch } = createLocalBridgedFetch(512);
+
+        await expect(guardedFetch('http://api.example.test/gzip-bomb')).rejects.toThrow('Upstream response exceeded size limit');
+        await expect(guardedFetch('http://api.example.test/gzip-corrupt')).rejects.toThrow('Upstream request failed');
+
+        const emptyRes = await guardedFetch('http://api.example.test/gzip-empty');
+        expect(emptyRes.status).toBe(200);
+        expect(emptyRes.headers.get('content-encoding')).toBeNull();
+        expect(emptyRes.headers.get('content-length')).toBeNull();
+        expect(await emptyRes.text()).toBe('');
+        expect(requestCount).toBe(3);
+    });
 });
 
 describe('relayOpenAiTheme 与 relayGeminiTheme 端到端中继验证', () => {
@@ -1060,7 +1346,7 @@ describe('relayOpenAiTheme 与 relayGeminiTheme 端到端中继验证', () => {
         onUpstreamRequest: (
             options: https.RequestOptions,
             requestBody: Buffer,
-        ) => { status: number; headers?: http.IncomingHttpHeaders; body?: string; statusMessage?: string },
+        ) => { status: number; headers?: http.IncomingHttpHeaders; body?: string | Buffer; statusMessage?: string },
     ) => {
         const sendMock = vi.fn((options: https.RequestOptions, onResponse: (res: http.IncomingMessage) => void) => {
             const req = new FakeClientRequest();
@@ -1073,8 +1359,13 @@ describe('relayOpenAiTheme 与 relayGeminiTheme 端到端中继验证', () => {
                 );
                 onResponse(res as unknown as http.IncomingMessage);
                 if (!res.destroyed) {
-                    if (payload.body) {
-                        res.emit('data', Buffer.from(payload.body, 'utf8'));
+                    if (payload.body !== undefined) {
+                        const chunk = Buffer.isBuffer(payload.body)
+                            ? payload.body
+                            : Buffer.from(payload.body, 'utf8');
+                        if (chunk.byteLength > 0) {
+                            res.emit('data', chunk);
+                        }
                     }
                     res.complete = true;
                     res.emit('end');
@@ -1458,5 +1749,102 @@ describe('relayOpenAiTheme 与 relayGeminiTheme 端到端中继验证', () => {
         expect(result.status).toBe(200);
         expect(result.headers['content-type']).toContain('application/json');
         expect(JSON.parse(result.body)).toEqual({ light: { name: '晴空' }, dark: { name: '夜空' } });
+    });
+
+    it('上游返回 200 gzip 压缩的合法双色主题 JSON 时正确解压并返回 200 主题结果', async () => {
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const compressedSuccess = zlib.gzipSync(Buffer.from(JSON.stringify({
+            choices: [{
+                finish_reason: 'stop',
+                message: { content: validDualThemePayload },
+            }],
+        }), 'utf8'));
+
+        const { fetchImpl, sendMock } = createMockGuardedFetch(lookupAll, () => ({
+            status: 200,
+            headers: {
+                'content-type': 'application/json',
+                'content-encoding': 'gzip',
+                'content-length': String(compressedSuccess.byteLength),
+            },
+            body: compressedSuccess,
+        }));
+
+        const result = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: '晨雾微光中的歌',
+            apiKey: 'sk-test',
+            apiUrl: 'https://gzip-ok.example.test/v1',
+        }), { fetchImpl });
+
+        expect(result.status).toBe(200);
+        expect(sendMock).toHaveBeenCalledTimes(1);
+        const theme = JSON.parse(result.body) as {
+            light: { name: string; provider: string };
+            dark: { name: string; provider: string };
+        };
+        expect(theme.light.name).toBe('晨雾微光');
+        expect(theme.light.provider).toBe('OpenAI Compatible');
+        expect(theme.dark.name).toBe('夜雨星辰');
+    });
+
+    it('上游返回 400 gzip 压缩的 response_format 拒绝错误时正常协商降级重试并返回 200 主题', async () => {
+        vi.spyOn(console, 'info').mockImplementation(() => {});
+        const lookupAll = vi.fn<LookupAllFn>(async () => [{ address: '93.184.216.34', family: 4 }]);
+        const sentBodies: Array<Record<string, unknown>> = [];
+
+        const compressedReject = zlib.gzipSync(Buffer.from(JSON.stringify({
+            error: {
+                message: 'Unsupported parameter: response_format',
+                param: 'response_format',
+                code: 'unsupported_parameter',
+            },
+        }), 'utf8'));
+        const compressedSuccess = zlib.gzipSync(Buffer.from(JSON.stringify({
+            choices: [{
+                finish_reason: 'stop',
+                message: { content: validDualThemePayload },
+            }],
+        }), 'utf8'));
+
+        const { fetchImpl, sendMock } = createMockGuardedFetch(lookupAll, (_options, requestBody) => {
+            const parsed = JSON.parse(requestBody.toString('utf8')) as Record<string, unknown>;
+            sentBodies.push(parsed);
+            if (parsed.response_format !== undefined) {
+                return {
+                    status: 400,
+                    headers: {
+                        'content-type': 'application/json',
+                        'content-encoding': 'gzip',
+                        'content-length': String(compressedReject.byteLength),
+                    },
+                    body: compressedReject,
+                };
+            }
+            return {
+                status: 200,
+                headers: {
+                    'content-type': 'application/json',
+                    'content-encoding': 'gzip',
+                    'content-length': String(compressedSuccess.byteLength),
+                },
+                body: compressedSuccess,
+            };
+        });
+
+        const result = await relayOpenAiTheme(JSON.stringify({
+            lyricsText: '晨雾微光中的歌',
+            apiKey: 'sk-test',
+            apiUrl: 'https://gzip-retry.example.test/v1',
+        }), { fetchImpl });
+
+        expect(result.status).toBe(200);
+        expect(sendMock).toHaveBeenCalledTimes(2);
+        expect(sentBodies.map((body) => body.response_format !== undefined)).toEqual([true, false]);
+        const theme = JSON.parse(result.body) as {
+            light: { name: string; provider: string };
+            dark: { name: string; provider: string };
+        };
+        expect(theme.light.name).toBe('晨雾微光');
+        expect(theme.dark.name).toBe('夜雨星辰');
     });
 });
