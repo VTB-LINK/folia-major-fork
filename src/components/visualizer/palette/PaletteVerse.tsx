@@ -2,7 +2,7 @@ import React, { memo, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { clearCache, measureNaturalWidth, prepareWithSegments } from '@chenglou/pretext';
 import type { MotionValue } from 'framer-motion';
 import type { Line } from '../../../types';
-import type { PaletteColors } from './colors';
+import { BLOCK_TINT, type PaletteColors } from './colors';
 import { BLOCK_PAD, fitVerse, VERSE_LEADING, wordGap, type SheetLayout } from './layout';
 import { verseOpacity, wordMotion } from './motion';
 import { RIGHT_TO_LEFT, type PaletteWord } from './words';
@@ -115,7 +115,7 @@ const PaletteVerse: React.FC<PaletteVerseProps> = ({
                                         className="absolute"
                                         style={{
                                             insetInline: `${-BLOCK_PAD}em`, top: `${DROP}em`, bottom: `${0.02 - DROP}em`,
-                                            background: colors.block(color, coloured && !word.color ? 0.1 : 0.2), transform: 'scaleX(var(--paint))', transformOrigin: origin,
+                                            background: colors.block(color, BLOCK_TINT.verse * (coloured && !word.color ? BLOCK_TINT.uncoloured : 1)), transform: 'scaleX(var(--paint))', transformOrigin: origin,
                                         }}
                                     />
                                 )}

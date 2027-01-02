@@ -1,8 +1,10 @@
 import React, { memo, useLayoutEffect, useMemo, useRef } from 'react';
+import type { MotionValue } from 'framer-motion';
 import type { Line, Theme } from '../../../types';
 import { colorWithAlpha } from '../../../utils/colorMix';
-import type { PaletteColors } from './colors';
+import { BLOCK_TINT, type PaletteColors } from './colors';
 import { BLOCK_PAD, sheetScroll, type SheetLayout } from './layout';
+import { scrollProgress } from './motion';
 import { paletteWords, type PaletteWord } from './words';
 
 // The whole song down the side, one row a line, coloured as far as it has been sung. Only the rows on show
@@ -40,7 +42,7 @@ const SheetRow = memo(({ line, row, top, height, wordColors, wordColor, coloured
                             padding: `.1em ${BLOCK_PAD}em`,
                             color,
                             opacity: done ? 1 : UNSUNG,
-                            background: blocks && color ? colors.block(color, coloured && !word.color ? 0.08 : 0.16) : undefined,
+                            background: blocks && color ? colors.block(color, BLOCK_TINT.sheet * (coloured && !word.color ? BLOCK_TINT.uncoloured : 1)) : undefined,
                         }}
                     >
                         {done
@@ -55,6 +57,7 @@ const SheetRow = memo(({ line, row, top, height, wordColors, wordColor, coloured
 SheetRow.displayName = 'SheetRow';
 
 interface PaletteSongSheetProps {
+    currentTime: MotionValue<number>;
     lines: Line[];
     current: number;
     sung: number;
@@ -70,24 +73,29 @@ interface PaletteSongSheetProps {
 }
 
 const PaletteSongSheet: React.FC<PaletteSongSheetProps> = ({
-    lines, current, sung, wordColors, wordColor, coloured, colors, box, fontFamily, fontWeight, blocks, still,
+    currentTime, lines, current, sung, wordColors, wordColor, coloured, colors, box, fontFamily, fontWeight, blocks, still,
 }) => {
     const visible = Math.max(1, Math.floor(box.height / box.row));
     const first = sheetScroll(current, lines.length, visible);
     const from = Math.max(0, first - visible);
     const to = Math.min(lines.length, first + visible * 2);
     const stripRef = useRef<HTMLDivElement>(null);
-    const shownRef = useRef(first);
 
-    // A seek jumps: gliding there would run over rows that are not in the page.
+    // The sheet moves on with the line's own start, so a seek lands where playing would have brought it.
+    const before = sheetScroll(current - 1, lines.length, visible);
+    const start = current < 0 ? -Infinity : lines.at(current)?.startTime ?? -Infinity;
     useLayoutEffect(() => {
-        const strip = stripRef.current;
-        if (!strip) return;
-        const near = Math.abs(first - shownRef.current) <= visible / 2;
-        shownRef.current = first;
-        strip.style.transition = still || !near ? 'none' : 'transform .6s cubic-bezier(.22, 1, .36, 1)';
-        strip.style.transform = `translateY(${-first * box.row}px)`;
-    }, [box.row, first, still, visible]);
+        let written = '';
+        const draw = () => {
+            const row = before + (first - before) * scrollProgress(start, currentTime.get(), still);
+            const transform = `translateY(${(-row * box.row).toFixed(2)}px)`;
+            if (!stripRef.current || transform === written) return;
+            written = transform;
+            stripRef.current.style.transform = transform;
+        };
+        draw();
+        return currentTime.on('change', draw);
+    }, [before, box.row, currentTime, first, start, still]);
 
     return (
         <div

@@ -1,6 +1,6 @@
 import type { Line, Theme } from '../../../types';
 import { buildLineGraphemeTimeline } from '../../../utils/lyrics/graphemeTiming';
-import { segmentLyricWords } from '../../../utils/lyrics/wordSegmentation';
+import { isValidWordSegmentation, segmentLyricWords } from '../../../utils/lyrics/wordSegmentation';
 import { colorsOf } from '../lyricColors';
 import { buildWordColorRanges, type WordColorRange } from '../wordColoring';
 
@@ -23,7 +23,8 @@ const READABLE = /[\p{L}\p{N}]/u;
 const STARTS_UNSPACED = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
 const ENDS_UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}][^\p{L}\p{N}]*$/u;
 const OPENING = /^[\p{Ps}\p{Pi}]/u;
-export const RIGHT_TO_LEFT = /[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}]/u;
+/** The first letter decides, as `dir="auto"` does. */
+export const RIGHT_TO_LEFT = /^[^\p{L}]*[\p{Script=Arabic}\p{Script=Hebrew}\p{Script=Syriac}]/u;
 
 /** Placeholder lines (the parser's `......` in a long gap, `//`, `♪`) are not printed at all. */
 export const isReadable = (text: string) => READABLE.test(text);
@@ -50,10 +51,11 @@ const colorRuns = (text: string, offset: number, ranges: WordColorRange[]) => {
     return runs;
 };
 
-/** Punctuation stays with its word, and a word of a spaced script is never cut (`Tick-tock`, `'round`). */
+/** Punctuation stays with its word, and a word of a spaced script is cut only where the listener cut it (`Tick-tock`, `'round`). */
 export const paletteWords = (line: Line, wordColors: Theme['wordColors']): PaletteWord[] => {
     const spans: { from: number; to: number; spaced: boolean }[] = [];
     let spaced = false;
+    const chosen = isValidWordSegmentation(line.fullText, line.wordSegments);
     for (const { segment, index } of segmentLyricWords(line)) {
         if (!segment.trim()) {
             spaced = true;
@@ -62,7 +64,7 @@ export const paletteWords = (line: Line, wordColors: Theme['wordColors']): Palet
         const last = spans.at(-1);
         const held = last ? line.fullText.slice(last.from, last.to) : '';
         const cut = !last || spaced || OPENING.test(segment)
-            || isReadable(segment) && isReadable(held) && (STARTS_UNSPACED.test(segment) || ENDS_UNSPACED.test(held));
+            || isReadable(segment) && isReadable(held) && (chosen || STARTS_UNSPACED.test(segment) || ENDS_UNSPACED.test(held));
         if (cut) spans.push({ from: index, to: index + segment.length, spaced });
         else last.to = index + segment.length;
         spaced = false;

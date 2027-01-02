@@ -6,6 +6,9 @@ export interface SheetParts {
     songSheet: boolean;
     /** Some line of the song has a translation or romanization to set under the verse. */
     caption: boolean;
+    captionScale?: number;
+    /** Where the caption may start, in px from the bottom: above the player's bar, whether that is showing or not. */
+    captionFloor?: number;
     /** The smallest text, in px: a small window keeps it readable, a picture of the style does not need it. */
     minFont?: number;
 }
@@ -18,6 +21,9 @@ export const UNSPACED_GAP = 0.3;
 /** How far a block reaches past its word on either side, in em. */
 export const BLOCK_PAD = 0.14;
 const SMALLEST = 0.16;
+export const CAPTION_LEADING = 1.35;
+/** In a low window the bar's clearance may take no more than this much of the height. */
+const MAX_CLEARANCE = 0.25;
 
 export const sheetLayout = (width: number, height: number, parts: SheetParts) => {
     const tall = width < height * BREAK;
@@ -53,8 +59,13 @@ export const sheetLayout = (width: number, height: number, parts: SheetParts) =>
     };
 
     const verseTop = swatch || tall ? titleTop + size + (tall ? 60 : 76) * u : top + size + 20 * u;
-    const floor = tall && list ? list.y - 60 * u : height - 96 * u;
-    const captionHeight = parts.caption ? Math.max((tall ? 170 : 150) * u, min * 9) : 0;
+    const scale = parts.captionScale ?? 1;
+    const captionFont = font(tall ? 42 : 38) * scale;
+    const captionRule = 23 * u;
+    // Two rows of the larger size: a long translation wraps once, or a romanization stands above it.
+    const captionHeight = parts.caption ? captionRule + 2 * CAPTION_LEADING * captionFont : 0;
+    const clearance = parts.caption ? Math.min(parts.captionFloor ?? 0, height * MAX_CLEARANCE) : 0;
+    const floor = tall && list ? list.y - 60 * u : height - Math.max(96 * u, clearance);
     return {
         tall, u, pad,
         label: font(tall ? 22 : 19),
@@ -64,13 +75,13 @@ export const sheetLayout = (width: number, height: number, parts: SheetParts) =>
         verse: {
             x: pad, y: verseTop,
             width: (list && !tall ? list.x - 74 * u : right) - pad,
-            height: Math.max(0, floor - captionHeight - verseTop),
+            height: Math.max(0, floor - captionHeight - (parts.caption ? 24 * u : 0) - verseTop),
             font: (tall ? 132 : 150) * u,
         },
         caption: parts.caption ? {
             x: pad, width: columnRight - pad,
-            bottom: height - floor, height: captionHeight,
-            font: font(tall ? 42 : 38), minor: font(tall ? 28 : 24),
+            bottom: height - floor, height: captionHeight, rule: captionRule,
+            font: captionFont, minor: font(tall ? 28 : 24) * scale,
         } : null,
     };
 };

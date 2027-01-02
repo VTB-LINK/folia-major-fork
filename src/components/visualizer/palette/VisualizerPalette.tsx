@@ -2,6 +2,7 @@ import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from '
 import { motion, useTransform, type MotionValue } from 'framer-motion';
 import { useTranslation } from 'react-i18next';
 import { usePlayerSubtitleBottomPx, usePlayerSubtitleYieldsToDock } from '../../../hooks/usePlayerBottomBarBottomPx';
+import { currentTime as playbackTime, lyricCurrentTime } from '../../../stores/motionSignals';
 import type { Line, Theme } from '../../../types';
 import { formatTime } from '../../../utils/appPlaybackHelpers';
 import { BUILTIN_FONT_STACKS, resolveThemeFontStack, resolveThemeFontWeight, resolveThemeTranslationFontStack } from '../../../utils/fontStacks';
@@ -10,7 +11,7 @@ import { computeLyricPhase } from '../../scenes/engine/lyricPhase';
 import type { VisualizerSharedProps } from '../definition';
 import VisualizerShell from '../VisualizerShell';
 import { paletteColors } from './colors';
-import { sheetLayout } from './layout';
+import { CAPTION_LEADING, sheetLayout } from './layout';
 import { sungAt, verseOpacity } from './motion';
 import PaletteSongSheet, { type WordColor } from './PaletteSongSheet';
 import PaletteVerse from './PaletteVerse';
@@ -24,6 +25,7 @@ const NO_WORDS: PaletteWord[] = [];
 /** The smallest text in a real window, in px. */
 const MIN_FONT = 11;
 const LABELS = resolveThemeTranslationFontStack({ fontStyle: 'sans' });
+/** Room between the caption and the player's bar, and the step in which the bar's height is followed, in px. */
 const CAPTION_CLEARANCE = 8;
 
 /** The sheet's own faces where the listener has chosen none: an old-style roman, with a light Song for its Chinese. */
@@ -54,19 +56,38 @@ const useSungSoFar = (currentTime: MotionValue<number>, lines: Line[], wordColor
     return state;
 };
 
-/** How far into the song this is, of how long it runs. Written to the page once a second, not through React. */
+/**
+ * How far into the song this is, of how long it runs. Written to the page once a second, not through React.
+ * The player's lyric clock is shifted by the lyric offset and a trial's start, so the time is read off playback itself.
+ */
 const SongTime: React.FC<{ currentTime: MotionValue<number>; duration?: number }> = ({ currentTime, duration = 0 }) => {
     const ref = useRef<HTMLSpanElement>(null);
+    const clock = currentTime === lyricCurrentTime ? playbackTime : currentTime;
     useLayoutEffect(() => {
         const total = duration > 0 ? ` / ${formatTime(duration)}` : '';
         const write = () => {
-            const text = formatTime(Math.max(0, currentTime.get())) + total;
+            const text = formatTime(Math.max(0, duration > 0 ? Math.min(duration, clock.get()) : clock.get())) + total;
             if (ref.current && ref.current.textContent !== text) ref.current.textContent = text;
         };
         write();
-        return currentTime.on('change', write);
-    }, [currentTime, duration]);
+        return clock.on('change', write);
+    }, [clock, duration]);
     return <span ref={ref} className="whitespace-nowrap tabular-nums" />;
+};
+
+/** Where the player's bar ends when it shows. The sheet keeps that room all along, so nothing moves as the bar comes and goes. */
+const useBarClearance = () => {
+    const bottom = usePlayerSubtitleBottomPx(false);
+    const [clearance, setClearance] = useState(() => bottom.get());
+    useLayoutEffect(() => {
+        const read = () => {
+            const next = Math.ceil(bottom.get() / CAPTION_CLEARANCE) * CAPTION_CLEARANCE;
+            setClearance(held => held === next ? held : next);
+        };
+        read();
+        return bottom.on('change', read);
+    }, [bottom]);
+    return clearance + CAPTION_CLEARANCE;
 };
 
 const useBoxSize = () => {
@@ -92,7 +113,7 @@ const VisualizerPalette: React.FC<VisualizerSharedProps & { tuning: PaletteTunin
     const {
         currentTime, theme, subtitleTheme = theme, audioPower, audioBands, tuning,
         showText = true, lyricsFontScale = 1, subtitleFontScale = 1, hideTranslationSubtitle, subtitleContentMode, showSubtitleTranslation,
-        songTitle, songArtist, songAlbum, seed, isPreviewMode, isPlayerChromeHidden,
+        songTitle, songArtist, songAlbum, seed, isPreviewMode,
     } = props;
     const lines = useMemo(() => props.lines.filter(line => isReadable(line.fullText)), [props.lines]);
     const still = Boolean(props.staticMode);
@@ -113,21 +134,18 @@ const VisualizerPalette: React.FC<VisualizerSharedProps & { tuning: PaletteTunin
 
     const mode = hideTranslationSubtitle ? 'none' : resolveSubtitleContentMode(subtitleContentMode, showSubtitleTranslation);
     const captioned = useMemo(() => lines.some(line => resolveLyricSubtitleTracks(line, mode, isReadable).length > 0), [lines, mode]);
+    const captionFloor = useBarClearance();
     const layout = useMemo(() => sheetLayout(width, height, {
-        swatches: tuning.swatches, songSheet: tuning.songSheet, caption: captioned, minFont: isPreviewMode ? 0 : MIN_FONT,
-    }), [captioned, height, isPreviewMode, tuning.songSheet, tuning.swatches, width]);
+        swatches: tuning.swatches, songSheet: tuning.songSheet, minFont: isPreviewMode ? 0 : MIN_FONT,
+        caption: captioned, captionScale: subtitleFontScale, captionFloor,
+    }), [captionFloor, captioned, height, isPreviewMode, subtitleFontScale, tuning.songSheet, tuning.swatches, width]);
 
     const line = index < 0 ? undefined : lines.at(index);
     const words = useMemo(() => line ? paletteWords(line, wordColors) : NO_WORDS, [line, wordColors]);
     const verseColor = useCallback((word: PaletteWord, i: number) => wordColor(word, i, index), [index, wordColor]);
     const tracks = words.length ? resolveLyricSubtitleTracks(line, mode, isReadable) : [];
 
-    // Under the verse, and lifted clear of the player's bar while that is shown.
-    const barBottom = usePlayerSubtitleBottomPx(Boolean(isPlayerChromeHidden) || Boolean(isPreviewMode));
     const yieldsToDock = usePlayerSubtitleYieldsToDock();
-    const captionFloor = layout.caption?.bottom ?? 0;
-    const captionBottom = useTransform(barBottom, value => layout.tall || isPreviewMode ? captionFloor : Math.max(captionFloor, value + CAPTION_CLEARANCE));
-
     const captionOpacity = useTransform(currentTime, time => line ? verseOpacity(line, lines[index + 1], time) : 0);
 
     const { u, swatch, title, caption } = layout;
@@ -212,18 +230,18 @@ const VisualizerPalette: React.FC<VisualizerSharedProps & { tuning: PaletteTunin
                         {caption && tracks.length > 0 && (
                             <motion.div
                                 className="absolute"
-                                style={{ left: caption.x, width: caption.width, bottom: captionBottom, opacity: captionOpacity, fontFamily: sheetFont(subtitleTheme, true), fontWeight: resolveThemeFontWeight(subtitleTheme, 400) }}
+                                style={{ left: caption.x, width: caption.width, bottom: caption.bottom, opacity: captionOpacity, fontFamily: sheetFont(subtitleTheme, true), fontWeight: resolveThemeFontWeight(subtitleTheme, 400) }}
                             >
                                 <div className="transition-opacity duration-300" style={{ opacity: yieldsToDock ? 0 : 1 }}>
-                                    <div style={{ width: 66 * u, height: Math.max(2, 3 * u), marginBottom: 20 * u, background: colors.accent }} />
+                                    <div style={{ width: 66 * u, height: Math.max(2, 3 * u), marginBottom: caption.rule - Math.max(2, 3 * u), background: colors.accent }} />
                                     {tracks.map(({ role, text }) => (
                                         <div
                                             key={role}
-                                            className="line-clamp-2"
+                                            className={tracks.length > 1 ? 'truncate' : 'line-clamp-2'}
                                             data-subtitle-track={role}
                                             style={{
-                                                fontSize: (role === 'romanization' && tracks.length > 1 ? caption.minor : caption.font) * subtitleFontScale,
-                                                lineHeight: 1.35,
+                                                fontSize: role === 'romanization' && tracks.length > 1 ? caption.minor : caption.font,
+                                                lineHeight: CAPTION_LEADING,
                                                 opacity: role === 'romanization' && tracks.length > 1 ? 0.7 : 1,
                                             }}
                                         >
@@ -236,6 +254,7 @@ const VisualizerPalette: React.FC<VisualizerSharedProps & { tuning: PaletteTunin
 
                         {layout.list && (
                             <PaletteSongSheet
+                                currentTime={currentTime}
                                 lines={lines}
                                 current={index}
                                 sung={sung}

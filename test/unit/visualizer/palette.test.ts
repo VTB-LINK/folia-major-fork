@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { Line, Theme } from '@/types';
-import { paletteColors } from '@/components/visualizer/palette/colors';
+import { BLOCK_TINT, paletteColors } from '@/components/visualizer/palette/colors';
 import { fitVerse, sheetLayout, sheetScroll, VERSE_LEADING, wordGap } from '@/components/visualizer/palette/layout';
-import { sungAt, verseOpacity, wordMotion } from '@/components/visualizer/palette/motion';
-import { isReadable, paletteWords } from '@/components/visualizer/palette/words';
-import { getContrastRatio } from '@/utils/themeColorMath';
+import { scrollProgress, sungAt, verseOpacity, wordMotion } from '@/components/visualizer/palette/motion';
+import { isReadable, paletteWords, RIGHT_TO_LEFT } from '@/components/visualizer/palette/words';
+import { getContrastRatio, mixHexColors } from '@/utils/themeColorMath';
 
 // The colour sheet's arithmetic: how a line becomes words, when they show, and where everything stands.
 
@@ -30,6 +30,9 @@ describe('paletteWords', () => {
     it('follows the split the listener saved', () => {
         const saved = { ...line('把影子折进信封'), wordSegments: ['把影子', '折进信封'] };
         expect(paletteWords(saved, undefined).map(word => word.text)).toEqual(['把影子', '折进信封']);
+        const korean = { ...line('사랑해요 Tick-tock'), wordSegments: ['사랑', '해요 ', 'Tick-tock'] };
+        expect(paletteWords(korean, undefined).map(word => word.text)).toEqual(['사랑', '해요', 'Tick-tock']);
+        expect(texts('사랑해요')).toEqual(['사랑해요']);
     });
 
     it('takes each word\'s time from the source, and spreads a line without word times', () => {
@@ -47,6 +50,11 @@ describe('paletteWords', () => {
         expect(first).toMatchObject({ color: '#ff0000', runs: [{ text: 'red', color: '#ff0000' }] });
         expect(second.color).toBeUndefined();
         expect(second.runs.map(run => run.text).join('')).toBe('lace');
+    });
+
+    it('reads a line in the direction of its first letter', () => {
+        expect(RIGHT_TO_LEFT.test('I love حبيبي')).toBe(false);
+        expect(RIGHT_TO_LEFT.test('"يا ليل" la')).toBe(true);
     });
 
     it('knows the parser\'s placeholder lines', () => {
@@ -70,6 +78,13 @@ describe('motion', () => {
     it('has no way in when still', () => {
         expect(wordMotion(word, 2, true)).toEqual({ shown: 1, paint: 1 });
         expect(sungAt(word, true)).toBe(2);
+    });
+
+    it('moves the song sheet on from the start of a line', () => {
+        expect(scrollProgress(5, 5)).toBe(0);
+        expect(scrollProgress(5, 5.2)).toBeGreaterThan(0);
+        expect(scrollProgress(5, 6)).toBe(1);
+        expect(scrollProgress(5, 5, true)).toBe(1);
     });
 
     it('holds a verse over a breath and lets it go before a silence', () => {
@@ -97,6 +112,13 @@ describe('layout', () => {
             else expect(list!.x).toBeGreaterThan(Math.max(title.x + title.width, verse.x + verse.width));
         },
     );
+
+    it.each([[1440, 900], [1100, 700], [430, 932], [900, 950]])('keeps the caption off the bar and the verse at %i x %i', (width, height) => {
+        const { caption, verse } = sheetLayout(width, height, { ...parts, songSheet: false, captionScale: 1.4, captionFloor: 120 });
+        expect(caption!.bottom).toBeGreaterThanOrEqual(120);
+        expect(height - caption!.bottom - caption!.height).toBeGreaterThan(verse.y + verse.height);
+        expect(caption!.height).toBeGreaterThanOrEqual(2 * 1.35 * caption!.font);
+    });
 
     it('gives the room of a part that is off to the rest', () => {
         const all = sheetLayout(1920, 1080, parts);
@@ -131,11 +153,13 @@ describe('layout', () => {
 
 describe('paletteColors', () => {
     it.each([['day', theme({})], ['night', theme({ backgroundColor: '#0c1514', primaryColor: '#e1ebec', accentColor: '#3a2018', secondaryColor: '#99b2ac' })]])(
-        'keeps every text colour readable on the %s paper', (_name, held) => {
+        'keeps every text colour readable on its block on the %s paper', (_name, held) => {
             for (const themeColorMix of [0, 0.4, 1]) {
                 const { paper, ink, turns, readable } = paletteColors(held, { transparent: false, themeColorMix });
                 expect(getContrastRatio(ink, paper)).toBeGreaterThanOrEqual(7);
-                for (const color of [...turns, readable('#8a8a8a')]) expect(getContrastRatio(color, paper)).toBeGreaterThanOrEqual(3.5);
+                for (const color of [...turns, readable('#8a8a8a'), readable('#f4b942'), readable('#7ab8ff')]) {
+                    expect(getContrastRatio(color, mixHexColors(paper, color, BLOCK_TINT.verse))).toBeGreaterThanOrEqual(3.2);
+                }
             }
         },
     );

@@ -1,7 +1,7 @@
 import type { Theme } from '../../../types';
 import { colorWithAlpha } from '../../../utils/colorMix';
 import {
-    adjustLightnessForContrast, adjustOklchLightnessForContrast, getRelativeLuminance, hexToOklch, mixHexColors, parseThemeColor, rgbToHex,
+    adjustLightnessForContrast, adjustOklchLightnessForContrast, getContrastRatio, getRelativeLuminance, hexToOklch, mixHexColors, parseThemeColor, rgbToHex,
 } from '../../../utils/themeColorMath';
 import type { PaletteTuning } from './types';
 
@@ -10,7 +10,9 @@ import type { PaletteTuning } from './types';
 
 const PAPER = { day: '#efe8da', night: '#0f1a1c' };
 const TEXT_CONTRAST = 7;
-const WORD_CONTRAST = 3.5;
+/** Against the word's own block, which comes closer to it than the paper does. */
+const WORD_CONTRAST = 3.2;
+export const BLOCK_TINT = { verse: 0.2, sheet: 0.16, uncoloured: 0.5 };
 /** Without paper a block brings its own, so its word is read over any background. */
 const BACKING = 0.8;
 
@@ -24,7 +26,11 @@ export const paletteColors = (theme: Theme, tuning: Pick<PaletteTuning, 'themeCo
         const held = known.get(color);
         if (held) return held;
         const from = hexToOklch(color);
-        const result = from ? adjustOklchLightnessForContrast(from, paper, WORD_CONTRAST) : color;
+        let result = color;
+        for (let target = WORD_CONTRAST; from && target < 9; target += 0.2) {
+            result = adjustOklchLightnessForContrast(from, paper, target);
+            if (getContrastRatio(result, mixHexColors(paper, result, BLOCK_TINT.verse)) >= WORD_CONTRAST) break;
+        }
         known.set(color, result);
         return result;
     };

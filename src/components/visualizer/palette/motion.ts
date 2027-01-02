@@ -12,6 +12,7 @@ const PAINT = { min: 0.22, max: 0.7 };
 const BREATH = 1.6;
 const LINGER = 0.9;
 const FADE = 0.4;
+const SCROLL = 0.6;
 
 const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 const settle = (value: number) => 1 - (1 - clamp01(value)) ** 3;
@@ -24,6 +25,9 @@ export const wordMotion = (word: Pick<PaletteWord, 'start' | 'end'>, time: numbe
     const span = Math.min(PAINT.max, Math.max(PAINT.min, word.end - word.start));
     return { shown: settle(age / RISE), paint: settle((age - PAINT_LAG) / span) };
 };
+
+/** How far the song sheet has moved on to the line begun at `start`, 0 to 1. */
+export const scrollProgress = (start: number, time: number, still = false) => still ? 1 : settle((time - start) / SCROLL);
 
 /** When the colour reaches a word: from here on the song sheet counts it as sung. */
 export const sungAt = (word: Pick<PaletteWord, 'start'>, still = false) => word.start + (still ? 0 : PAINT_LAG);
