@@ -24,6 +24,7 @@ import { defaults as miroDefaults } from '@/components/visualizer/miro/tuning';
 import { defaults as tuneDefaults } from '@/components/visualizer/tune/tuning';
 import { DEFAULT_METAPHOR_TUNING } from '@/components/visualizer/metaphor/types';
 import { DEFAULT_GLACIAL_TUNING } from '@/components/visualizer/glacial/types';
+import { DEFAULT_PALETTE_TUNING } from '@/components/visualizer/palette/types';
 import { DEFAULT_BIT_TUNING } from '@/components/visualizer/bit/types';
 import { DEFAULT_NEBBIA_TUNING } from '@/components/visualizer/nebbia/types';
 
@@ -168,6 +169,7 @@ const CURRENT: Record<string, unknown> = {
     nebbia_tuning: { ...DEFAULT_NEBBIA_TUNING, appear: ['write'], fade: ['fingers'], layouts: ['ribbon', 'orbit'], jitter: 1.2, mist: 0.5, refog: 6, spot: 1.2, rainHit: 2, render: { scale: 0.75, antialias: 'global' } },
     tune_tuning: { character: 'gemini', scene: 'room', keywordColors: false },
     glacial_tuning: { ...DEFAULT_GLACIAL_TUNING, cloud: false, runner: false, transparent: true, cameraFollow: 0.5, cameraShake: 1.6, response: 0.4, dispersion: 0.2, keywordColors: false, render: { scale: 0.75, antialias: 'global' } },
+    palette_tuning: { swatches: false, songSheet: false, blocks: false, keywordColors: false, transparent: true, themeColorMix: 0.7 },
     bit_tuning: { ...DEFAULT_BIT_TUNING, layout: 'hud', effect: 'beam', transitions: ['cut', 'flicker'], font: 'retro', phosphor: 'amber', skaters: false, speed: 1.6, circuit: 0.4, mask: 0.6, bloom: 0.5 },
     metaphor_tuning: { ...DEFAULT_METAPHOR_TUNING, cutPace: 1.4, cameraMotion: 0.5, flow: 1.6, blobs: 0.4, halftone: 1.5, grain: 0.6, negative: !DEFAULT_METAPHOR_TUNING.negative, transitions: !DEFAULT_METAPHOR_TUNING.transitions, render: { scale: 0.75, antialias: 'global' } },
     monet_background_tuning: {
@@ -205,6 +207,7 @@ const DEFAULTS: Record<string, unknown> = {
     tune_tuning: tuneDefaults,
     metaphor_tuning: DEFAULT_METAPHOR_TUNING,
     glacial_tuning: DEFAULT_GLACIAL_TUNING,
+    palette_tuning: DEFAULT_PALETTE_TUNING,
     bit_tuning: DEFAULT_BIT_TUNING,
     monet_background_tuning: DEFAULT_MONET_BACKGROUND_TUNING, nomand_background_tuning: DEFAULT_NOMAND_BACKGROUND_TUNING, latent_background_tuning: DEFAULT_LATENT_BACKGROUND_TUNING,
     sora_background_tuning: DEFAULT_SORA_BACKGROUND_TUNING,
@@ -256,6 +259,7 @@ describe('what is read at start-up', () => {
             nebbia_tuning: json({ fadeMode: 'mix' }),
             metaphor_tuning: json({ grain: 1.5 }),
             glacial_tuning: json({ cameraShake: 0 }),
+            palette_tuning: json({ themeColorMix: 0 }),
             bit_tuning: json({ phosphor: 'cyan' }),
             monet_background_tuning: json({ backgroundBlurPx: 10 }),
             nomand_background_tuning: json({ effect: 'dithering' }),
@@ -355,6 +359,7 @@ describe('what is read at start-up', () => {
             tune_tuning: json({ character: 'x', scene: 7, keywordColors: 'no' }),
             nebbia_tuning: json({ appearMode: 'type', fadeMode: 7, mist: 9, hold: -1, refog: '4', spotX: 2, rainHit: null, resolution: 0 }),
             glacial_tuning: json({ cloud: 'no', sparks: 0, cameraFollow: 3, cameraShake: -1, response: '1', dispersion: Number.NaN, render: { scale: 7 } }),
+            palette_tuning: json({ swatches: 'no', blocks: 0, themeColorMix: 3 }),
             bit_tuning: json({ layout: 'grid', effect: 7, transitions: ['wipe'], font: null, phosphor: 'violet', skaters: 'yes', speed: 9, circuit: -1, mask: '0.5', bloom: Number.NaN }),
             metaphor_tuning: json({ cutPace: 9, cameraMotion: -1, flow: '1', blobs: null, halftone: 0, grain: 99, negative: 'yes', transitions: 0, render: { scale: 7, antialias: 'taa' } }),
             monet_background_tuning: json({
@@ -437,6 +442,7 @@ const UNITS: Array<{ key: string; field: string; set: string; reset: string; pat
     { key: 'nebbia_tuning', field: 'nebbiaTuning', set: 'handleSetNebbiaTuning', reset: 'handleResetNebbiaTuning', patches: [{ mist: 0.4 }, { mist: 9, refog: -1, spotX: 4 }, { appearMode: 'fade', fadeMode: 'fingers' }, { appearMode: 'type', busSpeed: Number.NaN }] },
     { key: 'tune_tuning', field: 'tuneTuning', set: 'handleSetTuneTuning', reset: 'handleResetTuneTuning', patches: [{ character: 'chatgpt' }, { character: 'bad' }, { scene: 'snow' }, { scene: 'beach' }, { keywordColors: false }] },
     { key: 'glacial_tuning', field: 'glacialTuning', set: 'handleSetGlacialTuning', reset: 'handleResetGlacialTuning', patches: [{ cameraShake: 0 }, { cameraFollow: 4, dispersion: -1 }, { debris: false, transparent: true }] },
+    { key: 'palette_tuning', field: 'paletteTuning', set: 'handleSetPaletteTuning', reset: 'handleResetPaletteTuning', patches: [{ songSheet: false }, { themeColorMix: -1 }] },
     { key: 'bit_tuning', field: 'bitTuning', set: 'handleSetBitTuning', reset: 'handleResetBitTuning', patches: [{ bloom: 0.8 }, { speed: 9, mask: -1, circuit: 1.5 }, { layout: 'karaoke', effect: 'type', skaters: false }, { layout: 'grid', phosphor: 'red', font: 'mono' }] },
     { key: 'metaphor_tuning', field: 'metaphorTuning', set: 'handleSetMetaphorTuning', reset: 'handleResetMetaphorTuning', patches: [{ grain: 0.4 }, { cutPace: 9, flow: -1, halftone: 0 }, { negative: false, transitions: false }, { negative: 'yes', blobs: Number.NaN }] },
     { key: 'monet_background_tuning', field: 'monetBackgroundTuning', set: 'handleSetMonetBackgroundTuning', reset: 'handleResetMonetBackgroundTuning', patches: [{ backgroundBlurPx: 20 }, { backgroundBlurPx: 999, backgroundSaturation: -1, backgroundHalfPaneOffsetX: 99 }, { backgroundLayout: 'half-pane-gradient', backgroundWashColorMode: 'custom', backgroundWashCustomColor: 'AABBCC' }, { backgroundWashCustomColor: 'red', backgroundSource: 'web' }] },
@@ -480,6 +486,7 @@ describe('what is written', () => {
         tune_tuning: 'notifications.tuneReset',
         metaphor_tuning: 'notifications.metaphorReset',
         glacial_tuning: 'notifications.glacialReset',
+        palette_tuning: 'notifications.paletteReset',
         bit_tuning: 'notifications.bitReset',
         monet_background_tuning: 'notifications.monetBgReset',
         nomand_background_tuning: 'notifications.nomandBgReset', latent_background_tuning: 'notifications.latentBgReset',
