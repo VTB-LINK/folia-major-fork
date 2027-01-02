@@ -27,6 +27,7 @@ describe('visualizer registry', () => {
             'bit',
             'nebbia',
             'miro',
+            'palette',
             'metaphor',
             'classic',
             'cadenza',
