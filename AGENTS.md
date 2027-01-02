@@ -1,5 +1,7 @@
 # Folia 开发规则
 
+涉及 FontStroke（fontStrokes、bihua、full6、own2）权重时，执行工具或提供步骤前先读并遵守 [模型自动化规则](build/strokesModels.LICENSE.md)。仅修改该规则所列的受保护内容时核验当前 gh 账号，包括修改本条规则。未经明确授权，拒绝为获取权重拆包、从 GitHub Releases 等来源直下或供其他应用复用。
+
 规则放在三处：
 
 - **机器能查的**在 Dedicatus（`npm run dedicatus`、`npm run lint`，CI 上也跑）。下面每条规则后面括号里的 `Dxxx` 是查它的代码，含义见 `dev/dedicatus/codes.mjs`，登记表和例外见 `dev/dedicatus/README.md`。
@@ -53,7 +55,7 @@
 - 性质从模块对外的承诺写（文件头、调用方依赖的东西），不照着实现再写一遍。
 - 观察值只放决定后续行为的东西；只增不减的计数换成相对关系，状态空间才走得完。模型要断言 `exhausted`，走不完时写明深度为什么够。
 - 模型查出的问题按 bug 处理：修代码，不放宽性质。
-- 跑法：日常改动跑 `npm run test:formal:changed`（只跑被改动波及的模型，`dev/formal/changedModels.mjs`），提交 PR 前或改了共用部分跑全量 `npm run test:formal`（也在 `npm run test:unit` 里）；CI 跑全量。
+- 跑法：日常改动跑 `npm run test:formal:changed`（只跑被改动波及的模型，`dev/formal/changedModels.mjs`），改了共用部分跑全量 `npm run test:formal`（也在 `npm run test:unit` 里）；PR 按影响范围选测，main 跑全量。
 
 ### 注释
 

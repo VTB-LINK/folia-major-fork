@@ -5,6 +5,8 @@ import { LyricRenderQualityGlobalContext } from '../visualizer/renderQuality/lyr
 import ObsNowPlayingCard from './ObsNowPlayingCard';
 import { useObsSourceLanguage } from './useObsSourceLanguage';
 import { NO_LYRIC_LINES } from '../../utils/lyrics/noLyricLines';
+import { isPureMusicLyricLines } from '../../utils/lyrics/pureMusic';
+import { applyAiThemeDecorationPreference } from '../../utils/aiThemeDecorations';
 import { buildVisualizerTheme } from '../app/presentation/buildVisualizerTheme';
 import type { DualTheme, Line, MonetPortraitImage, Theme } from '../../types';
 import type { VisualizerBackgroundConfig } from '../visualizer/backgrounds/definition';
@@ -32,14 +34,17 @@ interface ObsWebSourceAppProps {
     appearance: ObsWebAppearance;
     /** Folia's UI language from the link (lang=); null leaves OBS's own. */
     language?: string | null;
-    // Dynamic·AI mode: when set, the overlay regenerates an AI theme per song (overrides cfg/cover);
+    // Dynamic AI mode: when set, the overlay regenerates an AI theme per song (overrides cfg/cover);
     // null/undefined keeps the cfg-or-cover behavior unchanged.
     obsAiConfig?: ObsAiConfig | null;
 }
 
 const ObsWebSourceApp: React.FC<ObsWebSourceAppProps> = ({ source, appearance, language, obsAiConfig }) => {
     useObsSourceLanguage(language);
-    const { state, getCurrentTimeSec } = source;
+    const { state: received, getCurrentTimeSec } = source;
+    // These sources hand over whatever the player shows; an "instrumental, please enjoy" notice is not a lyric.
+    const isPureMusic = useMemo(() => isPureMusicLyricLines(received.lyrics?.lines), [received.lyrics]);
+    const state = useMemo(() => isPureMusic ? { ...received, lyrics: null } : received, [isPureMusic, received]);
     const { isDaylight, transparent } = appearance;
 
     const [currentLineIndex, setCurrentLineIndex] = useState(-1);
@@ -67,8 +72,9 @@ const ObsWebSourceApp: React.FC<ObsWebSourceAppProps> = ({ source, appearance, l
     const spectrum = useMotionValue(EMPTY_SPECTRUM);
     const audioBands = useMemo(() => ({ bass, lowMid, mid, vocal, treble, spectrum }), [bass, lowMid, mid, spectrum, treble, vocal]);
 
-    // Dynamic·AI overlay: a per-song regenerated DualTheme (null unless/until generated; overrides cfg/cover below).
-    const aiDualTheme = useObsAiTheme({ enabled: !!obsAiConfig, aiConfig: obsAiConfig ?? null, state });
+    // It reads what the source sent, notice and all: without any text it would make no theme.
+    // Dynamic AI overlay: a per-song regenerated DualTheme (null unless/until generated; overrides cfg/cover below).
+    const aiDualTheme = useObsAiTheme({ enabled: !!obsAiConfig, aiConfig: obsAiConfig ?? null, state: received });
 
     useEffect(() => {
         document.body.style.backgroundColor = 'transparent';
@@ -146,7 +152,7 @@ const ObsWebSourceApp: React.FC<ObsWebSourceAppProps> = ({ source, appearance, l
     // appearance); otherwise derive from cover colors whenever the cover changes.
     const coverUrl = state.track?.coverUrl || null;
     const cfgTheme = appearance.theme;
-    // Priority: per-song AI theme (Dynamic·AI) > cfg theme (static burn-in) > cover-derived builtin.
+    // Priority: per-song AI theme (Dynamic AI) > cfg theme (static burn-in) > cover-derived builtin.
     const aiTheme = aiDualTheme ? (isDaylight ? aiDualTheme.light : aiDualTheme.dark) : null;
     useEffect(() => {
         if (aiTheme || cfgTheme) {
@@ -163,7 +169,12 @@ const ObsWebSourceApp: React.FC<ObsWebSourceAppProps> = ({ source, appearance, l
         return () => { cancelled = true; };
     }, [coverUrl, cfgTheme, aiTheme]);
 
-    const theme: Theme = aiTheme ?? cfgTheme ?? (isDaylight ? builtinDualTheme.light : builtinDualTheme.dark);
+    const selectedTheme: Theme = aiTheme ?? cfgTheme ?? (isDaylight ? builtinDualTheme.light : builtinDualTheme.dark);
+    // The cfg carries both switches for the dynamically generated AI theme too; a cfg theme was
+    // already filtered while building the appearance.
+    const theme = useMemo(() => aiTheme
+        ? applyAiThemeDecorationPreference(selectedTheme, appearance.aiThemeWordColorsEnabled, appearance.aiThemeLyricsIconsEnabled, appearance.melaninHighlightPercent, appearance.melaninChromaPercent, aiDualTheme ?? undefined, isDaylight ? 'light' : 'dark', true)
+        : selectedTheme, [aiTheme, selectedTheme, appearance, aiDualTheme, isDaylight]);
 
     // Clock + current line index: extrapolated by source.getCurrentTimeSec.
     useEffect(() => {

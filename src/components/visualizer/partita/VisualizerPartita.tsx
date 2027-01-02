@@ -20,8 +20,10 @@ import { OVERLAP_FIT_LINE_ATTRIBUTE, useOverlapFit } from '../useOverlapFit';
 import { measureGlowWordWidth } from '../glowWordOverlap';
 import { resolveThemeFontStack, resolveThemeFontWeight } from '../../../utils/fontStacks';
 import { resolveLyricTextDirection } from '../../../utils/lyrics/textDirection';
+import { wordPaint } from '../lyricColors';
 import { buildPartitaWordConfigs } from './partitaLayout';
 import { getPartitaOverlapSpacing, type PartitaRowSpacing } from './partitaOverlap';
+import { useStrokeWriteSource } from '../fontStrokes/useStrokeWriteSource';
 
 /** Words are measured at this size and divided back down to em. */
 const OVERLAP_MEASURE_PX = 100;
@@ -60,10 +62,18 @@ const VisualizerPartita: React.FC<VisualizerPartitaProps> = (props) => {
         isPlayerChromeHidden = false,
         hideTranslationSubtitle = false,
         subtitleOverlayLayout,
+        staticMode = false,
     } = props;
     const { t } = useTranslation();
     const [windowHeight, setWindowHeight] = useState(800);
     const resolvedPartitaTuning = useMemo(() => resolvePartitaTuning(partitaTuning), [partitaTuning]);
+    // 手写笔画：开关开着时才登记笔画服务；关着是 null，GlowWord 照原样渲染
+    const handwriting = useStrokeWriteSource(
+        resolvedPartitaTuning.handwriting === true && showText && !staticMode,
+        theme,
+        resolveThemeFontWeight(theme, 700),
+        lines,
+    );
     const layoutCacheRef = useRef<PartitaLayoutCache | null>(null);
     if (layoutCacheRef.current === null) {
         layoutCacheRef.current = new PartitaLayoutCache();
@@ -98,6 +108,18 @@ const VisualizerPartita: React.FC<VisualizerPartitaProps> = (props) => {
 
         return layoutCache.getOrBuild(activeLine, theme, windowHeight, resolvedPartitaTuning);
     }, [activeLine, layoutCache, theme, windowHeight, resolvedPartitaTuning]);
+
+    const rowColors = useMemo(() => {
+        if (!props.lyricColors || !sequentialLayout.columns.length) return;
+        const rows = sequentialLayout.columns.flatMap(column => column.words).sort((a, b) => a.order - b.order);
+        const colors = wordPaint(props.lyricColors, activeLine, rows.flatMap(row => row.displayWords));
+        let start = 0;
+        return rows.map(row => {
+            const rowPaint = colors.slice(start, start + row.displayWords.length);
+            start += row.displayWords.length;
+            return rowPaint;
+        });
+    }, [props.lyricColors, activeLine, sequentialLayout]);
 
     const nextLineRef = useRef<Line | null>(upcomingLine);
     useEffect(() => {
@@ -221,6 +243,7 @@ const VisualizerPartita: React.FC<VisualizerPartitaProps> = (props) => {
                                                     key={`${config.id}`}
                                                     chunkWords={chunkWords}
                                                     displayWords={displayWords}
+                                                    colors={rowColors?.[order]}
                                                     config={config}
                                                     guideIndex={rowIndex}
                                                     currentTime={currentTime}
@@ -233,6 +256,7 @@ const VisualizerPartita: React.FC<VisualizerPartitaProps> = (props) => {
                                                     showGuideLines={resolvedPartitaTuning.showGuideLines}
                                                     overlapSpacing={overlapSpacing?.get(config.id)}
                                                     fontSize={mainFontSize}
+                                                    handwriting={handwriting}
                                                 />
                                             ))}
                                         </div>

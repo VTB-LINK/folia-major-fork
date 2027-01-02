@@ -7,15 +7,15 @@ import { createStaffCreditMatcher, isColonShaped, isFillerLine, isSpacedStaffLin
 // 歌词正文里恰好出现“纯音乐”三个字、或者根本没有歌词，都不算纯音乐。
 
 const LRC_TAG_PATTERN = /\[[^\]]*]/g;
-// 逐字时间标签：KRC `<0,500,0>`、增强 LRC `<00:01.00>`、YRC `(0,500,0)`。
+// 逐字时间标签：KRC `<0,500,0>`、增强 LRC `<00:01.00>`、YRC `(0,500,0)`、QRC `(0,500)`。
 // 不去掉的话，酷狗按字拆开的“纯 音 乐”拼不回整句。
-const WORD_TIMING_TAG_PATTERN = /<[\d:.,\s]*>|\(\d+,\d+,\d+\)/g;
+const WORD_TIMING_TAG_PATTERN = /<[\d:.,\s]*>|\(\d+,\d+(?:,\d+)?\)/g;
 const JSON_LINE_PATTERN = /^\s*\{.*}\s*$/;
 const NOTICE_IGNORED_CHARS_PATTERN = /[\s\p{P}\p{S}]+/gu;
 
 // 去掉空白与标点后整行匹配，覆盖“纯音乐，请欣赏”“纯音乐请欣赏”“纯音乐,请欣赏”“纯音乐 请欣赏”
 // 以及“此歌曲为没有填词的纯音乐，请您欣赏”这类带前缀的写法（含繁体）。必须整行锚定。
-const NOTICE_PREFIX = '(?:[此本](?:首)?(?:歌曲|曲目|作品|乐曲|曲)?[为是]?)?(?:(?:没有|无)(?:填词|歌词)的)?';
+const NOTICE_PREFIX = '(?:[此本](?:首)?(?:歌曲|曲目|作品|[乐樂]曲|曲)?[为為是]?)?(?:(?:[没沒]有|[无無])(?:填|歌)[词詞]的)?';
 const PURE_MUSIC_NOTICE_LINE = new RegExp(`^${NOTICE_PREFIX}[纯純]音[乐樂]敬?[请請][您你]?欣[赏賞]$`);
 // 标题行常见写法“歌名 - 歌手”。
 const HEADER_LINE_PATTERN = /\s[-–—]\s/;

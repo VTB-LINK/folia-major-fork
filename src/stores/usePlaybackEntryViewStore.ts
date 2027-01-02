@@ -47,10 +47,10 @@ const LIBRARY_SUITE_PROMPT_SEEN_KEY = 'library_suite_prompt_seen';
  * profile once; whether it is owed and its answer live in the main process, not here
  * (components/modal/playback-entry-view/sourcesOnboarding.ts).
  */
-export type StartupPromptPage = 'sources' | 'library-suite' | 'playback-entry-view';
+export type StartupPromptPage = 'sources' | 'theme-source' | 'library-suite' | 'playback-entry-view';
 
 /** What the assembly layer knows about the pages this store does not keep the answers of. */
-export type StartupPromptOptions = { withSources?: boolean; withLibrarySuite?: boolean };
+export type StartupPromptOptions = { withSources?: boolean; withLibrarySuite?: boolean; withThemeSource?: boolean };
 
 const readEntryView = (): PlaybackEntryView => {
     const stored = getStoredString(ENTRY_VIEW_KEY, 'player');
@@ -100,13 +100,14 @@ export const usePlaybackEntryViewStore = create<PlaybackEntryViewState>((set, ge
         setStoredBoolean(ENTRY_VIEW_CHOSEN_KEY, true);
         set({ playbackEntryView: effective, hasChosenPlaybackEntryView: true });
     },
-    requestPlaybackEntryViewPrompt: ({ withSources = false, withLibrarySuite = false } = {}) => {
+    requestPlaybackEntryViewPrompt: ({ withSources = false, withLibrarySuite = false, withThemeSource = false } = {}) => {
         const state = get();
         if (state.isPlaybackEntryViewPromptOpen) {
             return false;
         }
         const pages: StartupPromptPage[] = [];
         if (withSources) pages.push('sources');
+        if (withThemeSource) pages.push('theme-source');
         if (withLibrarySuite && !state.hasSeenLibrarySuitePrompt) pages.push('library-suite');
         // FORK-ONLY: Lattice 在本 fork 关闭，不问「播放落在哪个视图」这一页；资料库界面页照常。
         if (LATTICE_ENABLED && !state.hasChosenPlaybackEntryView) pages.push('playback-entry-view');

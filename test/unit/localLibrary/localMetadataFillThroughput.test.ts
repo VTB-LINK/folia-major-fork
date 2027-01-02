@@ -74,6 +74,7 @@ const candidateFor = (song: LocalSong): OnlineMetadataCandidate => ({
     score: 95,
     titleMatched: true,
     artistMatched: true,
+    albumMatched: true,
     durationMatched: true,
     raw: { id: song.id, name: 'Online Title', artists: [], album: { id: 0, name: '' }, durationMs: 200000 },
 });
@@ -332,8 +333,9 @@ describe('local metadata fill throughput', () => {
 
         await enqueueLocalMetadataFill('all');
         await vi.waitFor(() => expect(findAutomaticOnlineMetadataCandidate).toHaveBeenCalledTimes(10));
+        // 最后一次搜索已发出时，写库和封面入队仍可能没结束。等队列达到要检查的积压量。
+        await vi.waitFor(() => expect(getLocalMetadataCoverProgress()).toMatchObject({ running: 2, waiting: 8 }));
         await new Promise(resolve => setTimeout(resolve, 20));
-
         expect(getLocalMetadataCoverProgress()).toMatchObject({ running: 2, waiting: 8 });
         expect(getLocalMetadataFillProgress().active).toBe(true);
         expect(getLocalMetadataFillProgress().completed).toBeLessThan(10);

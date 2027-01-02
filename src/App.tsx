@@ -15,6 +15,7 @@ import { useReducedMotionFor } from './hooks/useReducedMotionFor';
 import AppShell from './components/app/AppShell';
 import Home from './components/app/Home';
 import PlayerPanel from './components/app/PlayerPanel';
+import { FiaEditorHost } from './components/fiaEditor/FiaEditorHost';
 import ThemeQuickEditorHost from './components/panelTab/ThemeQuickEditor';
 import AppDialogs from './components/app/dialogs/AppDialogs';
 import { useProviderSignOut } from './components/app/dialogs/useProviderSignOut';
@@ -105,6 +106,7 @@ import { useHifiAutomixGate } from './components/hifi/useHifiAutomixGate';
 import { useWebEngineYield } from './components/hifi/useWebEngineYield';
 import { useHifiMediaSessionKeepAlive } from './components/hifi/useHifiMediaSessionKeepAlive';
 import { useHifiMpris } from './components/hifi/useHifiMpris';
+import { useNativeSmtc } from './components/systemMediaControls/useNativeSmtc';
 import { useHifiWebRouteNotice } from './components/hifi/useHifiWebRouteNotice';
 import { isHifiRoute, useHifiTrackStore } from './services/hifi/hifiPlayback';
 import { useStemMixer } from './services/stemMixer/useStemMixer';
@@ -121,6 +123,7 @@ import { useElectronWindowPlaybackHandoff } from './components/app/playback/rest
 import { useMediaSessionBridge } from './hooks/useMediaSessionBridge';
 import { usePlayerChromeAutoHide } from './hooks/usePlayerChromeAutoHide';
 import { useMacWallpaperHitRegions } from './hooks/useMacWallpaperHitRegions';
+import { useWallpaperTextInput } from './components/app/wallpaper-text-input/useWallpaperTextInput';
 import { useIdleCursorHide } from './hooks/useIdleCursorHide';
 import { usePlaybackAudioBridge } from './components/app/playback/bridges/usePlaybackAudioBridge';
 import { useTranscodeFallback } from './hooks/useTranscodeFallback';
@@ -144,6 +147,7 @@ import { useLyricApiPublisher } from './hooks/useLyricApiPublisher';
 import { useSessionRestoreController } from './components/app/playback/restore/useSessionRestoreController';
 import { useStagePlaybackController } from './components/app/playback/useStagePlaybackController';
 import { useSongThemeAutoGeneration } from './hooks/useSongThemeAutoGeneration';
+import { canGenerateSongTheme } from './utils/songThemeAutoGeneration';
 import { useThemeController } from './hooks/useThemeController';
 import { useOnlineSongMetadataHydration } from './hooks/useOnlineSongMetadataHydration';
 import { isLibrarySearchCollection, resolveCommandPaletteSearchSource, resolveSearchSource, type SearchCollectionResult, useSearchNavigationStore } from './stores/useSearchNavigationStore';
@@ -326,8 +330,6 @@ export default function App() {
         window.electron?.setAutomixEnabled?.(automixEnabled && transitionMode === 'automix');
     }, [automixEnabled, transitionMode]);
 
-    const startupExperience = useStartupExperienceGate();
-
     useEffect(() => initializeSyncCoordinator(), []);
 
     const loadNavidromeFavorites = useCallback(async () => {
@@ -441,6 +443,8 @@ export default function App() {
     } = useDesktopSettingsStore(useShallow(selectDesktopSettingsSnapshot));
     // macOS wallpaper mode: click catchers over the controls, so Stage Manager ignores those clicks.
     useMacWallpaperHitRegions(wallpaperMode);
+    // Wallpaper mode has no keyboard: a focused text field gets the small typing window instead.
+    useWallpaperTextInput(wallpaperMode);
     const {
         stageTrackPillMode,
         stageTrackPillOnHome,
@@ -677,8 +681,6 @@ export default function App() {
         hasCustomTheme,
         themeSourceModel,
         isCustomThemePreferred,
-        songThemeAutoSwitchEnabled,
-        songThemeAutoGenerateEnabled,
         themeGenerationSource,
         bgMode,
         isGeneratingTheme,
@@ -697,9 +699,7 @@ export default function App() {
         handleSongThemeAutoGenerateChange,
         handleThemeGenerationSourceChange,
     } = themeController;
-    // Folium: publish what is on screen to the main process (runtime snapshot
-    // for main-side mods and the export service).
-    useFoliumHostBridge(theme, isDaylight);
+    const startupExperience = useStartupExperienceGate(themeController.needsThemeSourcePrompt);
     useFoliumAnimationIntensity(theme, setTheme);
 
     useThemeQuickEditorContext({
@@ -1432,6 +1432,8 @@ export default function App() {
     useMediaSessionBridge(mediaSessionOptions);
     // Linux: on the HiFi route the system media controls come from main's MPRIS, fed the same.
     useHifiMpris(mediaSessionOptions);
+    // Windows, opt-in (#1506): main's own SMTC, on both routes, fed the same.
+    useNativeSmtc(mediaSessionOptions);
     useHifiMediaSessionKeepAlive();
     useHifiWebRouteNotice();
 
@@ -1672,7 +1674,7 @@ export default function App() {
         offset: effectiveLyricTimelineOffsetMs,
         audioSrc,
     });
-    const canGenerateAITheme = Boolean((lyrics?.lines.length ?? 0) > 0 || currentSong?.isPureMusic);
+    const canGenerateAITheme = canGenerateSongTheme(themeGenerationSource, currentSong, lyrics);
     const generateCurrentSongTheme = useCallback(() => {
         void generateAITheme(lyrics, currentSong);
     }, [currentSong, generateAITheme, lyrics]);
@@ -1893,7 +1895,7 @@ export default function App() {
     ]);
     const themeParkSeedTheme = useMemo(() => getThemeParkSeedTheme(), [getThemeParkSeedTheme]);
     useSongThemeAutoGeneration({
-        enabled: songThemeAutoSwitchEnabled && songThemeAutoGenerateEnabled,
+        enabled: themeController.canAutoGenerateSongTheme,
         isLyricsLoading,
         themeGenerationSource,
         generateAITheme,
@@ -2129,6 +2131,10 @@ export default function App() {
         onBack: navigateBackFromPlayer,
     });
 
+    // Folium: publish what is on screen to the main process (runtime snapshot
+    // for main-side mods and the export service).
+    useFoliumHostBridge(theme, isDaylight, visualizerRendererModel.theme);
+
     const handlePlayerPanelAlbumSelect = useCallback(async (song: SongResult, album: Album) => {
         try {
             const ref = await resolveSongCatalogRef(song as UnifiedSong, 'album', album);
@@ -2173,6 +2179,7 @@ export default function App() {
         invokeCommandById: commandPalette.invokeCommandById,
         canInvokeCommandById: commandPalette.canInvokeCommandById,
         isGeneratingTheme,
+        canVaryTheme: themeSourceModel.canVary,
         previewVolume: handlePreviewVolume,
         navigateToPlayer,
         playQueue,
@@ -2887,6 +2894,7 @@ export default function App() {
             {/* Folium `app.overlay` stage layers: above the whole app, inert unless a layer opts in. */}
             <FoliumStageLayerSlot
                 slot="app.overlay"
+                lyricSource={visualizerRendererModel}
                 theme={theme}
                 isDaylight={isDaylight}
                 paused={displayPlayerState !== PlayerState.PLAYING || backgroundLyricHeld}
@@ -2915,7 +2923,9 @@ export default function App() {
             <PonderHost theme={theme} isDaylight={isDaylight} />
 
             {currentView === 'player' && !(isLyricMatchOpen && isLocalPlaybackSong(currentSong)) && (
-                <PlayerPanel model={playerPanelModel} />
+                <FiaEditorHost audioRef={audioRef} listenFrom={handleMonetLyricLineSeek} toggle={togglePlay} disabled={isNowPlayingControlDisabled} isDaylight={isDaylight} preview={setLyricsStable}>
+                    <PlayerPanel model={playerPanelModel} />
+                </FiaEditorHost>
             )}
 
             <ThemeQuickEditorHost onSaveAiTheme={saveEditedAiDualTheme} onSaveCustomTheme={saveCustomDualTheme} />
@@ -2981,7 +2991,7 @@ export default function App() {
                 onClose={startupExperience.closeReleaseNotes}
             />
             <UserGuideModal theme={theme} />
-            <PlaybackEntryViewPrompt theme={theme} />
+            <PlaybackEntryViewPrompt theme={theme} value={themeGenerationSource} onChange={themeController.chooseThemeSource} />
             <LocalFolderAccessPrompt theme={theme} />
             <QishuiRetiredPrompt />
             {/* With 自动 AI 分词 on, segments a song that has no saved split by itself (issue #960). */}

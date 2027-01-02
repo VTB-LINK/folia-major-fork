@@ -24,7 +24,9 @@ describe('visualizer registry', () => {
             'lumiere',
             'hanabi',
             'machi',
+            'bit',
             'nebbia',
+            'miro',
             'metaphor',
             'classic',
             'cadenza',
@@ -36,6 +38,7 @@ describe('visualizer registry', () => {
             'pendolo',
             'cappella',
             'diorama',
+            'glacial',
             'still',
         ]);
     });

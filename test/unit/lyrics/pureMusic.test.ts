@@ -15,6 +15,8 @@ describe('isPureMusicLyricText', () => {
         '此歌曲为没有填词的纯音乐，请您欣赏',
         '此歌曲为没有填词的纯音乐，请您欣赏！',
         '純音樂，請欣賞',
+        '此歌曲為沒有填詞的純音樂，請您欣賞',
+        '本曲為純音樂，請欣賞',
     ])('recognises the notice "%s" with or without a timestamp', notice => {
         expect(isPureMusicLyricText(notice)).toBe(true);
         expect(isPureMusicLyricText(`[00:00.00]${notice}`)).toBe(true);
@@ -24,6 +26,11 @@ describe('isPureMusicLyricText', () => {
     it('recognises the notice when KRC splits it per character', () => {
         const krc = '[id:$00000000]\n[ti:某曲]\n[0,5000]<0,500,0>纯<500,500,0>音<1000,500,0>乐<1500,500,0>，<2000,500,0>请<2500,500,0>欣<3000,500,0>赏';
         expect(isPureMusicLyricText(krc)).toBe(true);
+    });
+
+    it('recognises the notice when QRC splits it with two-number word tags', () => {
+        const qrc = '[0,3200]此(0,200)歌(200,200)曲(400,200)为(600,200)没(800,200)有(1000,200)填(1200,200)词(1400,200)的(1600,200)纯(1800,200)音(2000,200)乐(2200,200)，请(2400,200)您(2600,200)欣(2800,200)赏(3000,200)';
+        expect(isPureMusicLyricText(qrc)).toBe(true);
     });
 
     it('recognises the notice behind credit metadata lines', () => {

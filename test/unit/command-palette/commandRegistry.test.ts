@@ -125,6 +125,7 @@ const createContext = (overrides: CommandPaletteContextOverrides = {}): CommandP
             toggleLibraryWallStackEdges: vi.fn(),
             toggleLibraryWallCollectionTilt: vi.fn(),
             toggleLibraryWallHomeFinite: vi.fn(),
+            toggleLibraryWallHomeWideSeam: vi.fn(),
             libraryWallSeamClear: vi.fn(() => false),
             toggleLibraryWallSeamClear: vi.fn(),
             libraryWallSeamStyle: vi.fn(() => 'paper' as const),
@@ -163,6 +164,7 @@ const createContext = (overrides: CommandPaletteContextOverrides = {}): CommandP
             togglePlaybackFade: vi.fn(),
             toggleAutoSkipUnplayable: vi.fn(),
             toggleShuffleRoundNoRepeat: vi.fn(),
+            toggleTrackClickFilteredQueue: vi.fn(),
             toggleAlwaysShowMainWindowTitlebar: vi.fn(),
             togglePlayerHeaderBlur: vi.fn(),
             toggleProgressBarChorusMarker: vi.fn(),
@@ -204,6 +206,10 @@ const createContext = (overrides: CommandPaletteContextOverrides = {}): CommandP
             toggleWallpaperMacAutohideDock: vi.fn(),
             gpuPreference: () => 'auto',
             setGpuPreference: vi.fn(),
+            toggleNativeSmtc: vi.fn(),
+            nativeSmtcEnabled: () => true,
+            nativeSmtcCoverSize: () => 1024,
+            setNativeSmtcCoverSize: vi.fn(),
             sleepTimerEnabled: false,
             setSleepTimerEnabled: vi.fn(),
             sleepTimerHours: 0,
@@ -217,6 +223,7 @@ const createContext = (overrides: CommandPaletteContextOverrides = {}): CommandP
             openThemeQuickEditor: vi.fn(),
             canOpenThemeQuickEditor: true,
             themeGenerationSource: 'ai',
+            canSelectAiThemeSource: () => true,
             setThemeGenerationSource: vi.fn(),
             automixEnabled: false,
             transitionMode: 'crossfade',
@@ -253,6 +260,7 @@ const createContext = (overrides: CommandPaletteContextOverrides = {}): CommandP
             setLatentBackgroundTuning: vi.fn(),
             setNomandBackgroundTuning: vi.fn(),
             cycleNebbiaBehind: vi.fn(() => 'aquarium' as const),
+            toggleNebbiaDirectWrite: vi.fn(),
             cycleNebbiaGlass: vi.fn(() => 'dew' as const),
             toggleVideoLayer: vi.fn(),
             setSmartBeatMode: vi.fn(),
@@ -1271,6 +1279,26 @@ describe('theme generation source commands', () => {
 
         expect(command?.execute('', context)).toBe(true);
         expect(context.settings.setThemeGenerationSource).toHaveBeenCalledWith('cover');
+    });
+
+    it('offers the local model once and links directly to the keyword editor', () => {
+        const context = createContext({ settings: { themeGenerationSource: 'ai' } });
+        expect(getCommandPaletteMatches('本地智能配色', context).some(match => match.command.id === 'theme-source-fusion')).toBe(true);
+        const local = getCommandPaletteMatches('melanin', context).find(match => match.command.id === 'theme-source-fusion');
+        expect(local?.command.execute('', context)).toBe(true);
+        expect(context.settings.setThemeGenerationSource).toHaveBeenCalledWith('fusion');
+        expect(local?.command.isAvailable?.(createContext({ settings: { themeGenerationSource: 'fusion' } }))).toBe(false);
+        const words = getCommandPaletteMatches('malvi', context).find(match => match.command.id === 'settings-theme-words');
+        expect(words?.command.execute('', context)).toBe(true);
+        expect(context.settings.openSettings).toHaveBeenCalledWith('options', 'themeWords');
+    });
+
+    it('cannot switch a desktop profile to a remote provider without a key', () => {
+        const context = createContext({ settings: { themeGenerationSource: 'fusion', canSelectAiThemeSource: () => false } });
+        const ai = COMMAND_PALETTE_COMMANDS.find(entry => entry.id === 'theme-source-ai')!;
+        expect(ai.isAvailable?.(context)).toBe(false);
+        expect(ai.execute('', context)).toBe(false);
+        expect(context.settings.setThemeGenerationSource).not.toHaveBeenCalled();
     });
 
     it('is findable by its Chinese name', () => {

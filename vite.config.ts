@@ -9,6 +9,8 @@ import { icuFoliaDataPlugin } from './dev/icuFolia/icuFoliaDataPlugin.mjs';
 import { nebbiaStrokesPlugin } from './dev/nebbia/nebbiaStrokesPlugin.mjs';
 import { normalizeBuildCommit, resolveBuildKind, resolveBuildRepo, resolveDevBuildKindOverride } from './dev/build/buildIdentity.mjs';
 import { lyricFallbackPlatformsPlugin, lyricFallbackStampPlugin, resolveLyricFallbackPlatforms } from './dev/build/lyricFallbackPlatforms.mjs';
+import { contributorAvatars } from './dev/build/contributorAvatars.mjs';
+import { readContributors } from './dev/build/contributors.mjs';
 import { devLyricProxyPlugin } from './dev/lyricRelay/devLyricProxyPlugin.mjs';
 import { LYRIC_FALLBACK_PLATFORMS } from './shared/lyricRelay.mjs';
 import { VitePWA } from 'vite-plugin-pwa';
@@ -88,6 +90,11 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
   const dockerStackVersion = process.env.DOCKER_STACK_VERSION?.trim() || '';
   // The platforms the anonymous lyric fallback may stand in for (dev/build/lyricFallbackPlatforms.mjs).
   const lyricFallbackPlatforms = resolveLyricFallbackPlatforms(process.env);
+  // Curated in CONTRIBUTORS.md; baked into this build so the Help page needs no GitHub request.
+  const people = readContributors(path.resolve(__dirname, 'CONTRIBUTORS.md'));
+  const avatars = _config.command === 'serve' || process.env.ELECTRON === 'true'
+    ? await contributorAvatars(people, __dirname, _config.command === 'build')
+    : null;
 
   // The /__folia_cover/ route (public/folia-cover-sw.js) runs inside the PWA worker instead of as a
   // worker of its own: a scope holds one registration, so a second script at '/' replaced sw.js and
@@ -119,6 +126,8 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
           main: 'index.html',
           stageClient: 'stage-client.html',
           modExport: 'mod-export.html',
+          // 壁纸模式的输入浮窗：透明小窗里只有那一个输入框（electron/wallpaper/textInputOverlay.cjs）。
+          wallpaperInput: 'wallpaper-input.html',
         },
         output: {
           // Rolldown ignores manualChunks once codeSplitting is set, so every manual split lives here.
@@ -173,6 +182,7 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
       },
     },
     plugins: [
+      avatars?.plugin,
       devLyricProxyPlugin(),
       commandPinyinPlugin(),
       traditionalLocalePlugin(),
@@ -208,8 +218,16 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
           importScripts: [localCoverWorkerImport],
           // Docker serves this file dynamically; it must never be pinned in the PWA precache.
           // The cover route is stored with the worker script itself, so precaching it is redundant.
-          globIgnores: ['**/runtime-config.js', '**/assets/folium-icons/**', '**/folia-cover-sw.js'],
+          globIgnores: ['**/runtime-config.js', '**/assets/folium-icons/**', '**/folia-cover-sw.js', '**/folia-models/**'],
           runtimeCaching: [{
+            // Versioned SDK directories stay together. Cache each model only on first use.
+            urlPattern: /\/folia-models\/[^/]+\/[^/]+\.(?:mjs|bin)(?:\?v=[\w.-]+)?$/,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'folia-theme-models',
+              expiration: { maxEntries: 12 },
+            },
+          }, {
             // Per-icon chunks load on demand. Their names are content-hashed, so an icon cached on
             // first use can be served as-is when the app later starts offline.
             urlPattern: /\/assets\/folium-icons\/[^/]+\.js$/,
@@ -263,7 +281,8 @@ export default async function viteConfig(_config: ConfigEnv): Promise<UserConfig
       '__DOCKER_STACK_VERSION__': JSON.stringify(dockerStackVersion),
       '__LYRIC_FALLBACK_PLATFORMS__': JSON.stringify(lyricFallbackPlatforms),
       // Every platform the fallback knows, carried or not: only the ids, so the relay's table stays out of the page.
-      '__LYRIC_FALLBACK_KNOWN_PLATFORMS__': JSON.stringify(LYRIC_FALLBACK_PLATFORMS)
+      '__LYRIC_FALLBACK_KNOWN_PLATFORMS__': JSON.stringify(LYRIC_FALLBACK_PLATFORMS),
+      '__CONTRIBUTORS__': JSON.stringify(avatars?.contributors ?? people)
     },
     resolve: {
       alias: {

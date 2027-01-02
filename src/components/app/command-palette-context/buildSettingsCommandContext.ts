@@ -1,6 +1,7 @@
 import type { CommandPaletteContext } from '../../command-palette/types';
 import type { LyricStaffPolicy } from '../../../utils/lyrics/staffCreditsPolicy';
 import type { ThemeGenerationSource } from '../../../services/themePreferences';
+import { useThemeSettingsStore } from '../../../stores/useThemeSettingsStore';
 import { useAudioSettingsStore, isPlaybackReportEnabled } from '../../../stores/useAudioSettingsStore';
 import { useAutomixSettingsStore } from '../../../stores/useAutomixSettingsStore';
 import { useStemMixerStore } from '../../../stores/useStemMixerStore';
@@ -112,6 +113,10 @@ export const buildSettingsCommandContext = (
         toggleLibraryWallHomeFinite: () => {
             const wall = useLibraryWallLookStore.getState();
             wall.setHomeFinite(!wall.homeFinite);
+        },
+        toggleLibraryWallHomeWideSeam: () => {
+            const wall = useLibraryWallLookStore.getState();
+            wall.setHomeWideSeam(!wall.homeWideSeam);
         },
         toggleLibraryWallStackEdges: () => {
             const wall = useLibraryWallLookStore.getState();
@@ -237,6 +242,10 @@ export const buildSettingsCommandContext = (
         toggleShuffleRoundNoRepeat: () => audio.handleToggleShuffleRoundNoRepeat(
             !useAudioSettingsStore.getState().shuffleRoundNoRepeat,
         ),
+        toggleTrackClickFilteredQueue: () => {
+            const state = useAudioSettingsStore.getState();
+            state.handleToggleTrackClickPlaysFilteredOnly(!state.trackClickPlaysFilteredOnly);
+        },
         canAutoScanLocalLibrary: isLocalLibraryAutoScanSupported,
         toggleLocalLibraryAutoScan: () => useLocalLibrarySettingsStore.getState().toggleAutoScan(),
         toggleLocalLibraryAutoMatch: key => useLocalLibrarySettingsStore.getState().toggleAutoMatchSetting(key),
@@ -311,6 +320,12 @@ export const buildSettingsCommandContext = (
         ),
         gpuPreference: () => useDesktopSettingsStore.getState().gpuPreference,
         setGpuPreference: desktop.handleSetGpuPreference,
+        toggleNativeSmtc: () => desktop.handleToggleNativeSmtc(
+            !useDesktopSettingsStore.getState().nativeSmtc,
+        ),
+        nativeSmtcEnabled: () => useDesktopSettingsStore.getState().nativeSmtc,
+        nativeSmtcCoverSize: () => useDesktopSettingsStore.getState().nativeSmtcCoverSize,
+        setNativeSmtcCoverSize: desktop.handleSetNativeSmtcCoverSize,
         sleepTimerEnabled: sleepTimer.sleepTimerEnabled,
         setSleepTimerEnabled: sleepTimer.handleToggleSleepTimer,
         sleepTimerHours: sleepTimer.sleepTimerHours,
@@ -324,6 +339,7 @@ export const buildSettingsCommandContext = (
         openThemeQuickEditor: themeQuickEditor.openEditor,
         canOpenThemeQuickEditor: themeQuickEditor.canOpenEditor,
         themeGenerationSource: deps.themeGenerationSource,
+        canSelectAiThemeSource: () => useThemeSettingsStore.getState().aiApiKeyStatus === 'configured',
         setThemeGenerationSource: deps.setThemeGenerationSource,
         lyricStaffPolicy: useLyricSettingsStore.getState().lyricStaffPolicy,
         cycleLyricStaffPolicy: deps.cycleLyricStaffPolicy,

@@ -117,9 +117,13 @@ App / ThemePark / VisPlayground / OBS source
 
 效果登记在模式和背景的 entry 上（`beatEffects`，类型和 id 在 `services/beatFx/beatEffects.ts`）：每个效果有 id（`<模式>.<名字>`，存盘和导出都用它）、名字和说明的 i18n key、读哪路数据（`source`：`'beats'` 是 beat_this 的拍点，`'drums'` 是 htdemucs 分出的鼓点）。一个模式以后可以有好几个效果，加一条就行，设置界面和模型调度自动跟上。现在的效果：商籁「推镜裂光」（beats）、镜台「水镜涟漪」（beats）、时计「仿真鼓面」（drums）、花火「随拍开花」与「随拍推镜」（都是 beats）、凝彩「墨染奥行」（drums，同一个开关还带上景深和运镜，见 [`tempera/README.md`](tempera/README.md) 的「墨染奥行」）、町景「霓虹随拍」（beats）、「鼓点涟漪」与「大屏闪拍」（drums）、隐喻「湮灭对撞」（beats，见 Metaphor 一节）。`retired: true` 的效果代码和登记都在，但不跑也不出现在设置里：时计的「齿轮随拍」和隐现背景的「潮汐脉动」（2026-10-17 用户先搁置）。
 
-`beatClockTargets.ts` 按屏上的模式和背景、哪些效果开着，算出要不要 beat_this（`visualizerWantsBeats`）、要不要 htdemucs（`visualizerWantsDrumHits`）：只有读它的效果开着才跑那个模型。时计只开仿真鼓面时 beat_this 完全不跑，节拍时钟只带曲目 key 和听到的时间（`useBeatFxTrack.ts`）。每帧的效果按自己的 id 问 `beatFxLive` 的 `getBeatEffectStrength`（不播时为 0）；读 `beatImpact` / `downbeatImpact` 的拍点效果，强度已由时钟乘好（轻拍、重拍都取屏上那个拍点效果的强度）。旧的全局轻拍 / 重拍两个强度在读存盘和导入时折成商籁、镜台效果的强度（两者平均，默认 1 / 1 仍是 1）。不显示背景的模式本来就写着 `background: false`（Still）；只在某些 tuning 下才显示背景的模式另写 `showsBackground`（雾笺窗外选了共用背景才算），播放页透明时哪个模式都不画背景，背景的效果都不算（`backgroundOnScreen`）。模式自己的效果若只在某些 tuning 下画得出来，另写 `beatEffectOnScreen`（雾笺的舞潮踏拍只在窗外选了水族箱时算（播放页透明时水珠里折射的也是水族箱），疏雨轻车在画水族箱又是凝露玻璃时不算）。
+`beatClockTargets.ts` 按屏上的模式和背景、哪些效果开着，算出要不要 beat_this（`visualizerWantsBeats`）、要不要 htdemucs（`visualizerWantsDrumHits`）：只有读它的效果开着才跑那个模型。时计只开仿真鼓面时 beat_this 完全不跑，节拍时钟只带曲目 key 和听到的时间（`useBeatFxTrack.ts`）。旧的全局轻拍 / 重拍两个强度在读存盘和导入时折成商籁、镜台效果的强度（两者平均，默认 1 / 1 仍是 1）。不显示背景的模式本来就写着 `background: false`（Still）；只在某些 tuning 下才显示背景的模式另写 `showsBackground`（雾笺窗外选了共用背景才算），播放页透明时哪个模式都不画背景，背景的效果都不算（`backgroundOnScreen`）。模式自己的效果若只在某些 tuning 下画得出来，另写 `beatEffectOnScreen`（雾笺的舞潮踏拍只在窗外选了水族箱时算（播放页透明时水珠里折射的也是水族箱），疏雨轻车在画水族箱又是凝露玻璃时不算）。
 
-各自的读法：从 `motionSignals` 的 `beatImpact` / `downbeatImpact`（时钟已经乘好强度）读包络，要离散触发的（镜台每拍一个涟漪）读 `beatFxLive` 的 `getBeatFxFiredCounts`；一律先看 `isBeatFxReady()`（鼓点效果看自己的 `getBeatEffectStrength` 和 `getDrumHits`），没就绪就走原来的画面，所以关着时像素不变。要提前排在拍上的（花火让升空尾迹正好在小节第一拍到达开花）读整张节拍表 `getBeatFxEvents()`，画面仍只由时间决定，拖进度也对。一个画面上有两个读拍点的效果时，时钟的包络乘的是排在前面那个的强度，另一个按 `getBeatFxIntensities()` 换算回自己的（花火的 `rescaleBeatEnvelope`）。商籁 `sonnet/sonnetBeatFx.ts`，镜台 `diorama/dioramaBeatRipples.ts`，花火 `hanabi/hanabiBeatFx.ts`，时计 `pendolo/pendoloBeatFx.ts`（不读重音，只看节奏过滤，见 Pendolo 一节），隐现 `backgrounds/latent/LatentBackground.tsx`，町景 `machi/engine/beatFx.ts`（见 Machi 一节）。
+样式把原始 `currentTime`（MotionValue）和各自的效果 id 传给 [`beatFxFor(currentTime, effectId)`](preview/beatFxFor.ts)，通过返回的 `fx` 读取效果。演示时钟有自己的模拟数据，实唱时钟读播放数据。直接读全局 `beatFxLive` 或 `motionSignals` 会让演示跟着正在播放的歌走。
+
+拍点效果先看 `fx.isBeatFxReady()`，未就绪时沿用原画面。包络读 `fx.beatImpact` 和 `fx.downbeatImpact`，离散触发读 `fx.getBeatFxFiredCounts()`，提前编排读 `fx.getBeatFxEvents()`。包络已乘时钟强度，多个效果共用实唱时钟时按 `fx.getBeatFxIntensities()` 换算为各自强度（见花火的 `rescaleBeatEnvelope`）。
+
+鼓点和人声效果按 `fx.getBeatEffectStrength(effectId)` 取强度。演示时读 `fx.preview.drums` 或 `fx.preview.vocals`，当 `fx.preview` 为 `null` 时才用 `fx.getBeatFxHeard().key` 查询 `getDrumHits` 或 `getVocalEnvelope`。
 
 每拍还带「重音」（`services/analysis/beatAccents.ts`，和拍点在同一次 final0 分析里从同一份梅尔频谱算出）：强度 0–1、低 / 中 / 高三段的占比、小节位置（从 beat_this 的重拍往后数），以及整首歌的动感系数（0.45–1，只降不升）。
 
@@ -227,7 +231,7 @@ Visualizer 消费已解析的 `LyricData` / `Line` / `Word`，不负责解析 `.
 - `scene.ts` / `lumiereUnit.ts`：一个段落一个场景，运镜在场景内部；运行时只在外面的 holder 上套转场帧（`lumiereSceneFrames.ts`：出场帧 + 边界后的交叉渐变，熄灯的变暗由场景自己的 fadeOut 完成）
 - `lumiereSeamless.ts`：轨迹过渡（tuning `seamlessTransitions`，默认开）把按段落编好的程序并成整首一个单元——镜头 / 光位不变，段落之间也走光位交接，运镜按原段落往返推拉；它是编译选项（`LUMIERE_COMPILE_KEYS`），切换时重新编译、经同曲 swapSong 清场景缓存，不重建 WebGL。歌词窗口按需排版（只排当前行前后几行，见 `text/windowLines.ts`），所以整首一个单元建场景约 45–50 ms，与按段落相近；`lumiereUnitLayout.ts` 放领头光位 / 逐行排版 / 运镜这几个由镜头决定的纯函数
 - `lumiereRuntimeTuning.ts`：用户 tuning → 场景 tuning、画质档（full / balanced / low 只降图形组 filter 分辨率、封顶烟雾倍频，文字保持满分辨率）、哪些改动要防抖重建场景
-- `lumiereAudio.ts`：`audioBands.bass` / `treble` / `audioPower` 归一化到 0..1（主播放器 0..255、预览 0..1）并做起音 / 释放平滑；渲染层消费音频
+- `lumiereAudio.ts`：`audioBands.bass` / `treble` / `audioPower` 通过 `normalizeAudioLevel` 归一化到 0..1，再做起音和释放平滑；渲染层消费音频
 - `lumiereCreditsLayer.ts` + `credits.ts`：片尾卡在最后一句唱完前几秒才建；`overlay.ts`：取景器画框
 - `lumiereDarkField.ts`：暗场底（tuning `darkField`，浅色主题保底 0.94）是运行时铺在所有场景与片尾卡之下的一整块底，不随段落转场变化；光场着色器的 `uDark` 在 folia 里恒为 0
 - 歌词字号由光位的文字区决定，通用字号设置只影响底部字幕
@@ -269,6 +273,21 @@ Visualizer 消费已解析的 `LyricData` / `Line` / `Word`，不负责解析 `.
 - `metaphorBeatFx.ts`：智能动感模式的「湮灭对撞」（`entry.tsx` 的 `beatEffects`，读拍点）。对撞的时刻挪到拍上——0.9 秒内有小节第一拍就挪过去，否则 0.3 秒内最近的一拍，都够不着不动；两颗墨球提前出发，正好在拍上撞。平常的每一拍从时刻最近的对撞点放一圈小冲击环，重的拍、小节第一拍更大，没有节奏的小节不放；强度滑杆放大的是这些小环。只看节拍表和播放时间（`getBeatFxEvents()`），拖进度也对；循环的 cue 不挪。节拍表没就绪、效果关着、静态模式时画面和原来逐像素一样
 - 歌词字号由镜头决定，不读通用字号设置；不画共用背景（`background: false`）
 
+### Glacial
+
+冰凝：每句歌词是一次引爆，唱的时候时间几乎停住，换句时恢复常速，镜头冲过这一团、进入下一团。路线、字和爆炸只由歌曲时间算出，暂停、拖动、重建得到同一帧；只有亮度脉动和拖尾的频谱刻线读音频。
+
+- `journey.ts`：时间和路线。`planJourney` 把歌词行排成场景（无字的行——包括解析器填进长空隙的 `......`——一律当空隙；空隙长于约 6 秒时先让上一句多停 `REST` 秒，再补上不带字的爆炸；重叠的长句在盖住它的和声唱完后会回来，所以一行可以有两个场景；最后一句之后按固定步长一直排下去，因为时长可能未知或晚到，晚到时画面不能跳），`MOVES` / `flightOf` 是换场的五种飞法（侧掠、越顶、穿底、绕圈甩出、螺旋；相邻两次不重复），同时决定下一团爆炸的高度和方位，`blastAge` 是一团爆炸进行到哪，`lingering` 是它在换场途中还剩多少可见（到位前必须淡到 0，否则到位那帧会突然消失），`runnerAt` 是镜头位姿和冲刺强度。
+- `verseTiming.ts` / `wordGroups.ts` / `verseLayout.ts`：逐字凝结的时刻、按分词分组、排行，以及每个字被炸散后停在哪。没唱到的字必须在已排好的字后面，不能挡住读过的部分。
+- `glyphAtlas.ts` / `outline.ts` / `letters.ts` / `letterMaterial.ts`：字形图集（pretext 量宽，颜色取 `colorsOf` 的全曲着色）、由 GPU 算出的轮廓距离场，和冰片字。字是一张方片，磨边和侧壁都由片元着色器读距离场得到，没唱到是折射背景的清冰，光点掠过后（`vGrown`，早于演唱）霜花从触碰处长开，唱到时（`vSung`）光先走磨边再涌进芯部；归位的粘滞运动在顶点着色器的 `drag`。
+- `runner.ts`：银色光点和拖尾。`routeThrough` 给出一个场景里的途经点（冲刺时在镜头前引路、按 `WINDING` 绕着航线打转，唱时在每个字开唱前 `LEAD` 秒经过它，间奏时绕圈），字的归位和沿途的补光都跟着它。`chase` 让镜头跟着它走：唱的时候侧移和转头的幅度有限，偏得远时再退后一点，窄画面里跟得更少（`followIn`），保证正在读的字不出画；冲刺和间奏放得更开。
+- `tones.ts`：拖尾听到的频谱。24 个对数音高从光点（低音）排到尾端（高音），只改尾迹的宽度、色散和刻线高度，不影响路线和字；没有频谱的来源退回五个频段。
+- `sculpture.ts`：没有歌词时的主角。72 根冰针散在爆炸里，光点经过时逐根归位，拼成 `FORMS` 里的一种（冰环、雪花、冰梯、波形，相邻两次不重复），之后长短跟着 `tones.ts` 的音高走。
+- `debris.ts` / `sparks.ts` / `cloud.ts`：碎玻璃（六个波段分别折射，彩虹边由此而来）、火星与冲击波、体积云。两个场景的碎片各用一份几何，换场时镜像复用，所以材质都是双面的。
+- `camera.ts`：渲染顺序是 云 → 合成 → 字（读云的合成结果来折射，写深度）→ 玻璃（读带字的画面来折射）→ 景深 → 火星 → 辉光和调色。颜色到最后一步之前都是线性的。
+- `palette.ts`：银与冰蓝是固定的，主题强调色只在本来就偏蓝时带一点进来。
+- `types.ts` / `tuning.ts` / `GlacialSettingsPanel.tsx`：参数。画面内容的开关只决定画不画，路线和字的时序不变；`cameraFollow` 上限是 1，再大整行字会出画；`transparent` 和播放页透明走同一条路（`lens.clear`：不画天空、不做景深，输出带透明度），区别是前者会露出所选背景。
+
 ### Hanabi
 
 花火：日式歌词 PV——色块字、烟花 MG，镜头之间整个世界持续上升。移植自 lumisynth 的 `src/packs/hanabi`（设计说明在 lumisynth 的 `docs/HANABI.md`）。快速定位：
@@ -295,8 +314,8 @@ Visualizer 消费已解析的 `LyricData` / `Line` / `Word`，不负责解析 `.
 - `grid.ts`：一格一个 RGBA 像素的字符网格（R 字符码、G 亮度、B 强调色比例），`display.ts` 用一个全屏四边形 + 等宽字符图集把它画出来；纸色和墨色取主题的背景色和主色，纸色亮时强调色压暗。
 - `scenes.ts` + `landscape.ts`：四个场景；`stage.ts`：角色在世界里的站位脚本、镜头跟随、四帧步态（按走过的距离换帧，脚不打滑；角色和镜头都按整格走，免得角色随镜头前滑后弹）。
 - `actor.ts` + `portraits.ts`：48 × 48 的角色像素画（原版和七个拟人角色），每个场景帧画一次再贴成 sprite；`decorations.ts`：拟人角色各自的场景装饰（强调色）。设置面板（`TuneSettingsPanel.tsx`）的头像也用 `paintActor` 画，不起 Pixi。
-- `mood.ts`：角色随音乐和歌词的姿势（纯函数状态机，每个场景帧算一次）。在站着的停留点（listen、look）按拍点头或踏步、高能段重拍跳、唱重复的句子（多半是副歌）挥手、间奏或安静时坐下、一句开唱时抬眼、间奏后第一句指向歌词；别的停留点只叠点头和抬眼，走路遇到真的安静会停步（最多 12 s）。拍子来自节拍效果「角色随拍」（`tune.actorBeat`）开着时的 beat_this 节拍表，相位按节拍表的时钟（听到的时间）算；关着时按低音的起音估。姿势至少保持 1.5 s、在拍上换，坐和站、起跳和落地之间夹一帧半蹲；平缓主题不跳不挥手，静态模式不动。有形式化模型 `test/formal/tuneMood.model.test.ts`。
-- `pet.ts` + `tricks.ts` + `props.ts` + `effects.ts`：音乐和歌词之外的「桌宠」小动作。`pet.ts` 是调度（纯数据、和角色无关）：闲着时按权重随机挑一个（伸懒腰、打哈欠、晃腿、看书、喝东西、吹泡泡、悠悠球、纸飞机、追蝴蝶、摆弄场景物件……，`TRICKS` 里 weight 不为 0 的），每个有自己的长短和冷却，最近三个不重复（只剩这三个能做时只避开上一个），两个之间隔 4–10 s；唱到带关键字的一句（雨、星、花、猫、雪、月、风、心、太阳、鸟、梦、夜、茶、书、舞、再见、光、海，中日英越印尼几种写法，拉丁字母的按整词）拿出对应的道具（汉字按 `except` 排开常用词，短假名不收），全局 25 s、同一个 90 s 冷却，一句最多一次、取这一句里第一个此刻做得了的、只等到这一句唱完。优先级：音乐的动作（跳、挥手、指歌词）> 关键字 > 闲置 > 点头踏步；音乐的动作一来，正在做的在 0.3 s 的收尾里放下。每个小动作要的身体（`need`：脚、手、只动头）由停留点决定，飞行和喝茶、烤火这类只做头部的；剩下的时间放不下就不挑。平缓主题只做标了 `calm` 的、慢一半，静态模式什么都不做。角色偏好是可选的 `PREFERENCES` 权重表，新角色不用写。`tricks.ts` 把小动作叠成姿势（通用骨架：手的十来种位置、眼睛、嘴、踢脚、转身），进出都过一帧放下手 / 半蹲；`props.ts` 在角色图上画小道具（书、杯子、伞、猫、墨镜、鸟……），位置取 `paintPose` 交回的身体锚点（头顶、眼、嘴、手、地面），所以每个角色都对得上；`effects.ts` 把冒出来的东西（Z、音符、泡泡、纸飞机、蝴蝶、雨点、星星、风筝、心、萤火虫，摆弄场景时唱机转快、路灯闪、小屋亮灯冒烟）画进字符网格。每个场景的站位脚本里有一两个专给小动作的空停留点（listen、look）。DEV 下 `__tuneDebug.trick('umbrella')` 立刻做一个。有形式化模型 `test/formal/tunePet.model.test.ts`。
+- `mood.ts`：角色随音乐和歌词的姿势（纯函数状态机，每个场景帧算一次）。在站着的停留点（listen、look）按拍点头或踏步、高能段重拍跳、唱重复的句子时左右换重心、间奏或安静时坐下、一句开唱时抬眼，开场、间奏后或进入副歌时轻蹲再踮脚；别的停留点只叠点头和抬眼，走路遇到真的安静会停步（最多 12 s）。拍子来自节拍效果「角色随拍」（`tune.actorBeat`）开着时的 beat_this 节拍表，相位按节拍表的时钟（听到的时间）算；关着时按低音的起音估。姿势至少保持 1.5 s、在拍上换，坐和站、起跳和落地之间夹一帧半蹲；平缓主题不跳不摇摆，静态模式不动。有形式化模型 `test/formal/tuneMood.model.test.ts`。
+- `pet.ts` + `tricks.ts` + `props.ts` + `effects.ts`：音乐和歌词之外的「桌宠」小动作。`pet.ts` 是调度（纯数据、和角色无关）：闲着时按权重挑选动作，唱到关键字时优先做对应动作。时长、间隔、冷却和角色偏好见 `pet.ts` 的 `TRICKS`、`PREFERENCES` 和调度逻辑。优先级：音乐的动作（跳、摇摆、开唱时起身）> 关键字 > 闲置 > 点头踏步；音乐的动作一来，正在做的提前收尾。每个小动作要的身体（`need`：脚、手、只动头）由停留点决定，飞行和喝茶、烤火这类只做头部的；剩下的时间放不下就不挑。平缓主题只做标了 `calm` 的动作。完整动作按分配的时长伸缩，循环动作按半速时钟推进。静态模式不做动作。`tricks.ts` 把小动作叠成姿势（手势、眼神、踢脚、转身），伸懒腰先蹲再挺身，告别时左右轻摇。`interactions.ts` 让看书、看电视和抛接物件的姿势跟道具同步。`props.ts` 在角色图上画小道具（书、杯子、伞、猫、墨镜、鸟……），位置取 `paintPose` 交回的身体锚点（头顶、眼、嘴、手、地面），所以每个角色都对得上；`effects.ts` 把冒出来的东西（Z、音符、泡泡、纸飞机、蝴蝶、雨点、星星、风筝、心、萤火虫，摆弄场景时唱机转快、路灯闪、小屋亮灯冒烟）画进字符网格。每个场景的站位脚本里有一两个专给小动作的空停留点（listen、look）。DEV 下 `__tuneDebug.trick('umbrella')` 立刻做一个。有形式化模型 `test/formal/tunePet.model.test.ts`。
 - `keywords.ts`：主题关键字（wordColors）在歌词横幅上着色，匹配规则同 `wordColoring.ts`；颜色和纸色对比度不够时按 OKLCH 调亮度、色相不变。tuning 的 `keywordColors` 关掉就全是墨色。`shownScene.ts`：「自动」时正在画哪个场景，给控制栏的「切换场景」用（播放页的优先于样式预览的）。
 - `lyrics.ts`：像素字体（`fonts/` 里的 FPX 位图，`pixelFont` 只解码用到的字）→ 横幅。宽过画面的一句在空格或 CJK 字间折成几条（`wrapLine`，不在收尾标点前折）；`planLyrics` 给每条排车道和出场时间（同一车道不追尾），能放下的一条开唱时整条在画面里，车道排得晚的开唱后 0.6 秒内平滑追进来；歌有和声行时（共享的 `VisualizerHarmonyOverlay`）车道从和声行下面开始。`layoutLyrics` 是纯时间函数，拖进度也对；`clearLyrics` 在网格里清出横幅底下的一条，`lyricLayer.ts` 画横幅 sprite。
 - 字体：Fusion Pixel Font 10px（合并 Ark Pixel、Galmuri、BoutiqueBitmap9x9），SIL OFL 1.1，许可证全文在 `public/licenses/tune/`（随产物发出），转换说明在 `tune/fonts/README.md`。字体文件是单独的资源，切到调谐时才读。
@@ -343,7 +362,7 @@ Visualizer 消费已解析的 `LyricData` / `Line` / `Word`，不负责解析 `.
 这几处不经过 `VisualizerRenderer`，直接用 registry 的 `render` 画样式本身，要画背景时由样式自己的外壳画：
 
 - 选择器里的小预览图（`preview/LyricStylePicture.tsx`）：不画背景和字幕。
-- `src/mods/export/modExportPage.tsx`（mod 导出页）：自己做 `applyVisualizerTuning`；导出设置的 `backgroundMode` 是 `theme` 时画默认背景，是 `none` 时背景透明。
+- `src/mods/export/modExportPage.tsx`（mod 导出页）：按快照恢复着色设置，等全曲配色和样式首帧就绪后开始采集。自己做 `applyVisualizerTuning`；导出设置的 `backgroundMode` 是 `theme` 时画默认背景，是 `none` 时背景透明。
 - 开发探针 `dev/probes/*.probe.tsx`。
 
 宿主可以提供不同的 `staticMode`、背景、面板和字幕 props，但模式契约仍来自 `definition.ts`。

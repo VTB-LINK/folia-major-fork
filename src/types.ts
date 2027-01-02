@@ -76,6 +76,8 @@ export type LyricChorusOrigin = 'source' | 'text';
 
 export interface Line {
   words: Word[];
+  // The parser supplied placeholder words for a line without an explicit word timeline.
+  estimatedWordTiming?: boolean;
   startTime: number;
   endTime: number;
   fullText: string;
@@ -118,6 +120,25 @@ export interface LyricData {
   };
 }
 
+export interface MelaninExtension {
+  generated?: true;
+  seed?: number;
+  primary?: string;
+  titleOnly?: boolean;
+  level?: number;
+  palettes?: Partial<Record<'light' | 'dark', MelaninPalette>>;
+  selection?: Partial<Record<'light' | 'dark', 'words' | 'overlay'>>;
+}
+
+export interface MelaninPalette {
+  keys: string[];
+  /** Accent followed by the saved core keywords, never lyric positions or text features. */
+  saved: string[];
+  raw: string[];
+  normal: string[];
+  vivid: string[];
+}
+
 export interface Theme {
   name: string;
   backgroundColor: string;
@@ -129,7 +150,7 @@ export interface Theme {
   fontFamilyStack?: string[];
   fontWeight?: number;
   animationIntensity: 'calm' | 'normal' | 'chaotic';
-  wordColors?: { word: string; color: string; }[];
+  wordColors?: { word: string; color: string; manual?: true }[];
   lyricsIcons?: string[];
   provider?: string;
   description?: string;
@@ -144,9 +165,21 @@ export interface StoredCustomLyricsFont {
   fontId?: string;
 }
 
+/** Reconstruct a local OBS view from colours and settings only. Positions stay in the renderer. */
+export interface LyricPaintSettings {
+  selection?: 'words' | 'overlay';
+  fill?: Record<'light' | 'dark', Pick<Theme, 'primaryColor' | 'backgroundColor' | 'wordColors'>>;
+  light: string;
+  dark: string;
+  side: 'light' | 'dark';
+  percent: number;
+  chroma: number;
+}
+
 export interface DualTheme {
   light: Theme;
   dark: Theme;
+  extensions?: { melanin?: MelaninExtension };
 }
 
 export type ThemeMode = 'default' | 'ai' | 'custom';
@@ -495,6 +528,8 @@ export interface ClassicTuning {
   wordSpacing?: number;
   /** Space the words by how far they are drawn when scaled, turned and offset, so none overlaps another. */
   avoidOverlap?: boolean;
+  /** 手写笔画：正在唱的汉字 / 假名按笔顺写出来（用笔顺模型，首次用到时下载）。默认关。 */
+  handwriting?: boolean;
 }
 
 export const DEFAULT_CLASSIC_TUNING: ClassicTuning = {
@@ -503,6 +538,7 @@ export const DEFAULT_CLASSIC_TUNING: ClassicTuning = {
   useLegacyLayout: false,
   wordSpacing: 0.7,
   avoidOverlap: false,
+  handwriting: false,
 };
 
 export interface CadenzaTuning {
@@ -513,6 +549,8 @@ export interface CadenzaTuning {
   motionAmount: number;
   glowIntensity: number;
   beamIntensity: number;
+  /** 手写笔画：正在唱的汉字 / 假名按笔顺写出来（用笔顺模型，首次用到时下载）。默认关。 */
+  handwriting?: boolean;
 }
 
 export const DEFAULT_CADENZA_TUNING: CadenzaTuning = {
@@ -522,6 +560,7 @@ export const DEFAULT_CADENZA_TUNING: CadenzaTuning = {
   motionAmount: 1,
   glowIntensity: 1,
   beamIntensity: 0,
+  handwriting: false,
 };
 
 export interface PartitaTuning {
@@ -531,6 +570,8 @@ export interface PartitaTuning {
   staggerMax: number;
   /** Space the words and rows by how far they are drawn when scaled, so none overlaps another. */
   avoidOverlap?: boolean;
+  /** 手写笔画：正在唱的汉字 / 假名按笔顺写出来（用笔顺模型，首次用到时下载）。默认关。 */
+  handwriting?: boolean;
 }
 
 export const DEFAULT_PARTITA_TUNING: PartitaTuning = {
@@ -539,6 +580,7 @@ export const DEFAULT_PARTITA_TUNING: PartitaTuning = {
   staggerMin: 20,
   staggerMax: 100,
   avoidOverlap: false,
+  handwriting: false,
 };
 
 export interface FumeTuning {
@@ -552,6 +594,8 @@ export interface FumeTuning {
   cameraSpeed: number;
   glowIntensity: number;
   heroScale: number;
+  /** 手写笔画：正在唱的汉字 / 假名按笔顺写出来（用笔顺模型，首次用到时下载）。默认关。 */
+  handwriting: boolean;
 }
 
 export const DEFAULT_FUME_TUNING: FumeTuning = {
@@ -564,6 +608,7 @@ export const DEFAULT_FUME_TUNING: FumeTuning = {
   cameraSpeed: 1,
   glowIntensity: 1,
   heroScale: 1,
+  handwriting: false,
 };
 
 export interface CladdaghTuning {
@@ -1692,6 +1737,9 @@ export interface UnifiedSong extends SongResult {
   foliaOriginalKey?: string;
   isLocal?: boolean;
   localRef?: import('./types/localLibrary').LocalSongReference;
+  // A local song without a cover of its own: `album.coverUrl` is its album's cover, lent for display
+  // (services/playbackAdapters.ts applyLocalAlbumCoverFallback), not the song's. Swapped when the album's changes.
+  albumCoverFallback?: boolean;
   isNavidrome?: boolean;
   navidromeData?: any;
 }
@@ -1701,6 +1749,7 @@ export type ReplayGainMode = 'off' | 'track' | 'album' | 'auto';
 // Audio Analysis Types
 import { MotionValue } from 'framer-motion';
 
+/** Band energies use the 0..255 analyser scale and may be fractional after averaging. */
 export interface AudioBands {
     bass: MotionValue<number>;    // 20-150Hz (Circles)
     lowMid: MotionValue<number>;  // 150-400Hz (Squares)
