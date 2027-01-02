@@ -6,6 +6,8 @@ export interface SheetParts {
     songSheet: boolean;
     /** Some line of the song has a translation or romanization to set under the verse. */
     caption: boolean;
+    /** Some line has both, so the caption may be a romanization above a translation. */
+    captionPair?: boolean;
     captionScale?: number;
     /** Where the caption may start, in px from the bottom: above the player's bar, whether that is showing or not. */
     captionFloor?: number;
@@ -22,8 +24,9 @@ export const UNSPACED_GAP = 0.3;
 export const BLOCK_PAD = 0.14;
 const SMALLEST = 0.16;
 export const CAPTION_LEADING = 1.35;
-/** In a low window the bar's clearance may take no more than this much of the height. */
-const MAX_CLEARANCE = 0.25;
+/** The bar's clearance takes no more than this much of the height; one lifted higher has the caption under it where that fits. */
+const MAX_CLEARANCE = 0.35;
+const BAR_HEIGHT = 88;
 
 export const sheetLayout = (width: number, height: number, parts: SheetParts) => {
     const tall = width < height * BREAK;
@@ -62,9 +65,11 @@ export const sheetLayout = (width: number, height: number, parts: SheetParts) =>
     const scale = parts.captionScale ?? 1;
     const captionFont = font(tall ? 42 : 38) * scale;
     const captionRule = 23 * u;
-    // Two rows of the larger size: a long translation wraps once, or a romanization stands above it.
-    const captionHeight = parts.caption ? captionRule + 2 * CAPTION_LEADING * captionFont : 0;
-    const clearance = parts.caption ? Math.min(parts.captionFloor ?? 0, height * MAX_CLEARANCE) : 0;
+    const captionMinor = font(tall ? 28 : 24) * scale;
+    // A long translation wraps once; a romanization stands above it in one row.
+    const captionHeight = parts.caption ? captionRule + CAPTION_LEADING * (2 * captionFont + (parts.captionPair ? captionMinor : 0)) : 0;
+    const barTop = parts.caption ? parts.captionFloor ?? 0 : 0;
+    const clearance = barTop - BAR_HEIGHT >= 96 * u + captionHeight ? 0 : Math.min(barTop, height * MAX_CLEARANCE);
     const floor = tall && list ? list.y - 60 * u : height - Math.max(96 * u, clearance);
     return {
         tall, u, pad,
@@ -81,7 +86,7 @@ export const sheetLayout = (width: number, height: number, parts: SheetParts) =>
         caption: parts.caption ? {
             x: pad, width: columnRight - pad,
             bottom: height - floor, height: captionHeight, rule: captionRule,
-            font: captionFont, minor: font(tall ? 28 : 24) * scale,
+            font: captionFont, minor: captionMinor,
         } : null,
     };
 };

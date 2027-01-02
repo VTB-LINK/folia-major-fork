@@ -1,4 +1,5 @@
 import type { Line } from '../../../types';
+import { sheetScroll } from './layout';
 import type { PaletteWord } from './words';
 
 // What the song clock alone says about the page: how far a word is in, and whether its verse still stands.
@@ -26,8 +27,19 @@ export const wordMotion = (word: Pick<PaletteWord, 'start' | 'end'>, time: numbe
     return { shown: settle(age / RISE), paint: settle((age - PAINT_LAG) / span) };
 };
 
-/** How far the song sheet has moved on to the line begun at `start`, 0 to 1. */
-export const scrollProgress = (start: number, time: number, still = false) => still ? 1 : settle((time - start) / SCROLL);
+/**
+ * The row at the top of the song sheet. Every line moves the sheet on from its own start, and lines that start
+ * close together add up, so the sheet never jumps while the song plays and a seek lands where playing would have.
+ */
+export const sheetRow = (lines: readonly Pick<Line, 'startTime'>[], current: number, visible: number, time: number, still = false) => {
+    let row = sheetScroll(current, lines.length, visible);
+    if (still) return row;
+    for (let i = current; i >= 0 && time - lines[i].startTime < SCROLL; i--) {
+        const step = sheetScroll(i, lines.length, visible) - sheetScroll(i - 1, lines.length, visible);
+        row -= step * (1 - settle((time - lines[i].startTime) / SCROLL));
+    }
+    return row;
+};
 
 /** When the colour reaches a word: from here on the song sheet counts it as sung. */
 export const sungAt = (word: Pick<PaletteWord, 'start'>, still = false) => word.start + (still ? 0 : PAINT_LAG);

@@ -4,7 +4,7 @@ import type { Line, Theme } from '../../../types';
 import { colorWithAlpha } from '../../../utils/colorMix';
 import { BLOCK_TINT, type PaletteColors } from './colors';
 import { BLOCK_PAD, sheetScroll, type SheetLayout } from './layout';
-import { scrollProgress } from './motion';
+import { sheetRow } from './motion';
 import { paletteWords, type PaletteWord } from './words';
 
 // The whole song down the side, one row a line, coloured as far as it has been sung. Only the rows on show
@@ -81,13 +81,10 @@ const PaletteSongSheet: React.FC<PaletteSongSheetProps> = ({
     const to = Math.min(lines.length, first + visible * 2);
     const stripRef = useRef<HTMLDivElement>(null);
 
-    // The sheet moves on with the line's own start, so a seek lands where playing would have brought it.
-    const before = sheetScroll(current - 1, lines.length, visible);
-    const start = current < 0 ? -Infinity : lines.at(current)?.startTime ?? -Infinity;
     useLayoutEffect(() => {
         let written = '';
         const draw = () => {
-            const row = before + (first - before) * scrollProgress(start, currentTime.get(), still);
+            const row = sheetRow(lines, current, visible, currentTime.get(), still);
             const transform = `translateY(${(-row * box.row).toFixed(2)}px)`;
             if (!stripRef.current || transform === written) return;
             written = transform;
@@ -95,14 +92,14 @@ const PaletteSongSheet: React.FC<PaletteSongSheetProps> = ({
         };
         draw();
         return currentTime.on('change', draw);
-    }, [before, box.row, currentTime, first, start, still]);
+    }, [box.row, current, currentTime, lines, still, visible]);
 
     return (
         <div
             className="absolute overflow-hidden"
             style={{ left: box.x, top: box.y, width: box.width, height: visible * box.row, fontFamily, fontWeight, fontSize: box.font, color: colors.ink }}
         >
-            <div ref={stripRef} className="absolute inset-0">
+            <div ref={stripRef} className="absolute inset-0 will-change-transform">
                 {current >= 0 && (
                     <div
                         className="absolute inset-x-0"

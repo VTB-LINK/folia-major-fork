@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { Line, Theme } from '@/types';
 import { BLOCK_TINT, paletteColors } from '@/components/visualizer/palette/colors';
 import { fitVerse, sheetLayout, sheetScroll, VERSE_LEADING, wordGap } from '@/components/visualizer/palette/layout';
-import { scrollProgress, sungAt, verseOpacity, wordMotion } from '@/components/visualizer/palette/motion';
+import { sheetRow, sungAt, verseOpacity, wordMotion } from '@/components/visualizer/palette/motion';
 import { isReadable, paletteWords, RIGHT_TO_LEFT } from '@/components/visualizer/palette/words';
 import { getContrastRatio, mixHexColors } from '@/utils/themeColorMath';
 
@@ -80,11 +80,14 @@ describe('motion', () => {
         expect(sungAt(word, true)).toBe(2);
     });
 
-    it('moves the song sheet on from the start of a line', () => {
-        expect(scrollProgress(5, 5)).toBe(0);
-        expect(scrollProgress(5, 5.2)).toBeGreaterThan(0);
-        expect(scrollProgress(5, 6)).toBe(1);
-        expect(scrollProgress(5, 5, true)).toBe(1);
+    it('moves the song sheet on from the start of each line, without a jump where lines start together', () => {
+        const starts = [...Array.from({ length: 20 }, (_, i) => i * 3), 60, 60, 60.1, ...Array.from({ length: 20 }, (_, i) => 64 + i * 3)];
+        const lines = starts.map(startTime => ({ startTime }));
+        const at = (time: number, still = false) => sheetRow(lines, starts.filter(start => start <= time).length - 1, 10, time, still);
+        expect(at(-1)).toBe(0);
+        expect(at(57 + 2)).toBe(15);
+        expect(at(60, true)).toBe(17);
+        for (let time = 50; time < 70; time += 1 / 120) expect(Math.abs(at(time + 1 / 120) - at(time))).toBeLessThan(0.2);
     });
 
     it('holds a verse over a breath and lets it go before a silence', () => {
@@ -114,10 +117,15 @@ describe('layout', () => {
     );
 
     it.each([[1440, 900], [1100, 700], [430, 932], [900, 950]])('keeps the caption off the bar and the verse at %i x %i', (width, height) => {
-        const { caption, verse } = sheetLayout(width, height, { ...parts, songSheet: false, captionScale: 1.4, captionFloor: 120 });
+        const { caption, verse } = sheetLayout(width, height, { ...parts, songSheet: false, captionPair: true, captionScale: 1.4, captionFloor: 120 });
         expect(caption!.bottom).toBeGreaterThanOrEqual(120);
         expect(height - caption!.bottom - caption!.height).toBeGreaterThan(verse.y + verse.height);
-        expect(caption!.height).toBeGreaterThanOrEqual(2 * 1.35 * caption!.font);
+        expect(caption!.height).toBeGreaterThanOrEqual(1.35 * (2 * caption!.font + caption!.minor));
+    });
+
+    it('puts the caption under a bar that is lifted high', () => {
+        const { caption } = sheetLayout(1920, 1080, { ...parts, captionFloor: 480 });
+        expect(caption!.bottom + caption!.height).toBeLessThanOrEqual(480 - 88);
     });
 
     it('gives the room of a part that is off to the rest', () => {

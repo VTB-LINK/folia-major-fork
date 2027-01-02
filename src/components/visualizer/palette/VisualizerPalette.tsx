@@ -7,6 +7,7 @@ import type { Line, Theme } from '../../../types';
 import { formatTime } from '../../../utils/appPlaybackHelpers';
 import { BUILTIN_FONT_STACKS, resolveThemeFontStack, resolveThemeFontWeight, resolveThemeTranslationFontStack } from '../../../utils/fontStacks';
 import { resolveLyricSubtitleTracks, resolveSubtitleContentMode } from '../../../utils/lyrics/alternateText';
+import { useIsPlayerBottomBarHost } from '../../floating-player/PlayerBottomBarLayoutContext';
 import { computeLyricPhase } from '../../scenes/engine/lyricPhase';
 import type { VisualizerSharedProps } from '../definition';
 import VisualizerShell from '../VisualizerShell';
@@ -75,9 +76,10 @@ const SongTime: React.FC<{ currentTime: MotionValue<number>; duration?: number }
     return <span ref={ref} className="whitespace-nowrap tabular-nums" />;
 };
 
-/** Where the player's bar ends when it shows. The sheet keeps that room all along, so nothing moves as the bar comes and goes. */
-const useBarClearance = () => {
-    const bottom = usePlayerSubtitleBottomPx(false);
+/** Where the player's bar ends when it shows. The sheet keeps that room all along, so nothing moves as the bar comes and goes. A page without a bar (OBS) says so. */
+const useBarClearance = (isPlayerChromeHidden: boolean) => {
+    const hasBar = useIsPlayerBottomBarHost();
+    const bottom = usePlayerSubtitleBottomPx(isPlayerChromeHidden && !hasBar);
     const [clearance, setClearance] = useState(() => bottom.get());
     useLayoutEffect(() => {
         const read = () => {
@@ -133,12 +135,12 @@ const VisualizerPalette: React.FC<VisualizerSharedProps & { tuning: PaletteTunin
     ), [coloured, colors]);
 
     const mode = hideTranslationSubtitle ? 'none' : resolveSubtitleContentMode(subtitleContentMode, showSubtitleTranslation);
-    const captioned = useMemo(() => lines.some(line => resolveLyricSubtitleTracks(line, mode, isReadable).length > 0), [lines, mode]);
-    const captionFloor = useBarClearance();
+    const captionRows = useMemo(() => Math.max(0, ...lines.map(line => resolveLyricSubtitleTracks(line, mode, isReadable).length)), [lines, mode]);
+    const captionFloor = useBarClearance(Boolean(props.isPlayerChromeHidden));
     const layout = useMemo(() => sheetLayout(width, height, {
         swatches: tuning.swatches, songSheet: tuning.songSheet, minFont: isPreviewMode ? 0 : MIN_FONT,
-        caption: captioned, captionScale: subtitleFontScale, captionFloor,
-    }), [captionFloor, captioned, height, isPreviewMode, subtitleFontScale, tuning.songSheet, tuning.swatches, width]);
+        caption: captionRows > 0, captionPair: captionRows > 1, captionScale: subtitleFontScale, captionFloor,
+    }), [captionFloor, captionRows, height, isPreviewMode, subtitleFontScale, tuning.songSheet, tuning.swatches, width]);
 
     const line = index < 0 ? undefined : lines.at(index);
     const words = useMemo(() => line ? paletteWords(line, wordColors) : NO_WORDS, [line, wordColors]);
@@ -237,7 +239,7 @@ const VisualizerPalette: React.FC<VisualizerSharedProps & { tuning: PaletteTunin
                                     {tracks.map(({ role, text }) => (
                                         <div
                                             key={role}
-                                            className={tracks.length > 1 ? 'truncate' : 'line-clamp-2'}
+                                            className={role === 'romanization' && tracks.length > 1 ? 'truncate' : 'line-clamp-2'}
                                             data-subtitle-track={role}
                                             style={{
                                                 fontSize: role === 'romanization' && tracks.length > 1 ? caption.minor : caption.font,
