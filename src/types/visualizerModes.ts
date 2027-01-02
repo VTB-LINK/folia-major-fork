@@ -28,6 +28,7 @@ export const BUILTIN_VISUALIZER_MODES = [
     'machi',
     'metaphor',
     'monet',
+    'palette',
     'partita',
     'pendolo',
     'sonnet',

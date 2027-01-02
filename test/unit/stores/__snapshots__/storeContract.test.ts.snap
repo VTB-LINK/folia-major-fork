@@ -173,6 +173,7 @@ exports[`store contract > keeps every localStorage key the stores read or write 
   "nomand_background_tuning",
   "obs_keep_main_window_animation",
   "open_player_on_launch",
+  "palette_tuning",
   "partita_tuning",
   "pendolo_tuning",
   "playback_entry_view",
